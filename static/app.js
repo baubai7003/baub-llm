@@ -3,6 +3,7 @@ const state = {
   models: [],
   localFiles: [],
   downloads: [],
+  incompleteDownloads: [],
   plugins: [],
   tasks: [],
   conversations: [],
@@ -947,10 +948,114 @@ async function checkCompat(payload, container) {
   }
 }
 
+function renderIncompleteDownloads() {
+  const section = document.getElementById("incomplete-downloads-section");
+  const box = document.getElementById("incomplete-downloads-list");
+  if (!section || !box) return;
+  box.innerHTML = "";
+  const items = state.incompleteDownloads || [];
+  section.classList.toggle("hidden", items.length === 0);
+  if (items.length === 0) return;
+
+  items.forEach((d) => {
+    const item = document.createElement("div");
+    item.className = "item-box";
+
+    const top = document.createElement("div");
+    top.className = "item-top";
+    const title = document.createElement("strong");
+    title.textContent = d.filename;
+    const badge = document.createElement("span");
+    badge.className = "badge server";
+    badge.textContent = "interrompu";
+    top.append(title, badge);
+
+    const sub = document.createElement("div");
+    sub.className = "item-sub";
+    const sizeTxt = formatBytes(d.size_bytes || 0);
+    const totalTxt = d.total_bytes ? ` / ${formatBytes(d.total_bytes)}` : "";
+    const pctTxt = d.total_bytes ? ` (${d.progress || 0}%)` : "";
+    sub.textContent = `${d.source || "source"} • ${sizeTxt}${totalTxt}${pctTxt}`;
+
+    item.append(top, sub);
+
+    if (d.total_bytes) {
+      const track = document.createElement("div");
+      track.className = "progress-track";
+      const fill = document.createElement("div");
+      fill.className = "progress-fill";
+      fill.style.width = `${d.progress || 0}%`;
+      track.appendChild(fill);
+      item.appendChild(track);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "row-actions";
+
+    const resumeBtn = document.createElement("button");
+    resumeBtn.className = "btn-small";
+    resumeBtn.textContent = "▶ Reprendre";
+    resumeBtn.onclick = async () => {
+      resumeBtn.disabled = true;
+      try {
+        const res = await api("/api/models/download", {
+          method: "POST",
+          body: JSON.stringify({ url: d.url, filename: d.filename, auto_register: d.auto_register }),
+        });
+        state.downloads = res.jobs;
+        state.incompleteDownloads = res.incomplete || [];
+        renderDownloadsSection();
+        scheduleDownloadPolling();
+        showToast(`Reprise du téléchargement : ${d.filename}`);
+      } catch (err) {
+        resumeBtn.disabled = false;
+        showToast(err.message, true);
+      }
+    };
+    actions.appendChild(resumeBtn);
+
+    const delBtn = document.createElement("button");
+    delBtn.className = "btn-small btn-danger";
+    delBtn.textContent = "Supprimer";
+    let confirmTimer = 0;
+    delBtn.onclick = async () => {
+      if (!confirmTimer) {
+        showToast(
+          `Cliquez à nouveau sur « Confirmer » pour supprimer le fichier partiel ${d.filename} (${formatBytes(d.size_bytes || 0)}).`
+        );
+        delBtn.textContent = "Confirmer";
+        confirmTimer = setTimeout(() => {
+          confirmTimer = 0;
+          delBtn.textContent = "Supprimer";
+        }, 5000);
+        return;
+      }
+      clearTimeout(confirmTimer);
+      confirmTimer = 0;
+      try {
+        const res = await api(`/api/models/incomplete-downloads/${encodeURIComponent(d.filename)}`, {
+          method: "DELETE",
+        });
+        state.incompleteDownloads = res.incomplete || [];
+        renderDownloadsSection();
+        showToast(`Téléchargement incomplet supprimé : ${d.filename}`);
+      } catch (err) {
+        delBtn.textContent = "Supprimer";
+        showToast(err.message, true);
+      }
+    };
+    actions.appendChild(delBtn);
+
+    item.appendChild(actions);
+    box.appendChild(item);
+  });
+}
+
 function renderDownloadsSection() {
   const jobsBox = document.getElementById("dl-jobs-list");
   const filesBox = document.getElementById("local-files-list");
   if (!jobsBox || !filesBox) return;
+  renderIncompleteDownloads();
 
   jobsBox.innerHTML = "";
   if (!state.downloads || state.downloads.length === 0) {
@@ -1005,7 +1110,9 @@ function renderDownloadsSection() {
           try {
             const res = await api(`/api/models/downloads/${j.id}/cancel`, { method: "POST" });
             state.downloads = res.jobs;
+            state.incompleteDownloads = res.incomplete || [];
             renderDownloadsSection();
+            setTimeout(refreshLocalFiles, 600);
           } catch (err) {
             showToast(err.message, true);
           }
@@ -1145,6 +1252,7 @@ async function refreshLocalFiles() {
   try {
     const res = await api("/api/models/downloads");
     state.downloads = res.jobs;
+    state.incompleteDownloads = res.incomplete || [];
     state.localFiles = res.local_files;
     state.models = res.models;
     renderDownloadsSection();
@@ -1169,6 +1277,7 @@ function scheduleDownloadPolling() {
       const res = await api("/api/models/downloads");
       const prevModelsCount = state.models.length;
       state.downloads = res.jobs;
+      state.incompleteDownloads = res.incomplete || [];
       state.localFiles = res.local_files;
       state.models = res.models;
       renderDownloadsSection();
@@ -1193,6 +1302,7 @@ async function startModelDownload(url, filename = "") {
       body: JSON.stringify({ url, filename, auto_register: autoRegister }),
     });
     state.downloads = res.jobs;
+    state.incompleteDownloads = res.incomplete || [];
     renderDownloadsSection();
     scheduleDownloadPolling();
     showStatus(statusEl, `Téléchargement démarré : ${res.job.filename}`);
@@ -2282,6 +2392,7 @@ async function init() {
     state.models = data.models;
     state.localFiles = data.local_files || [];
     state.downloads = data.downloads || [];
+    state.incompleteDownloads = data.incomplete_downloads || [];
     state.plugins = data.plugins;
     state.tasks = data.tasks;
     state.profiles = data.profiles || [];

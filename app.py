@@ -90,7 +90,7 @@ def setup_logging() -> None:
 async def lifespan(_app: FastAPI):
     storage.ensure_dirs()
     setup_logging()
-    download_manager.cleanup_orphan_parts()
+    download_manager.reconcile_partial_downloads()
     plugin_manager.reload()
     yield
     await close_http_client()
@@ -475,6 +475,7 @@ def api_state() -> dict[str, Any]:
         "models": [_sanitize_model(m) for m in storage.get_models()],
         "local_files": _local_model_files_info(),
         "downloads": download_manager.list_jobs(),
+        "incomplete_downloads": download_manager.list_incomplete_downloads(),
         "plugins": plugin_manager.list_plugins(),
         "tasks": storage.get_tasks(),
         "conversations": _public_conversations(conversations),
@@ -817,7 +818,11 @@ async def api_start_model_download(payload: ModelDownloadPayload) -> dict[str, A
             filename=payload.filename,
             auto_register=payload.auto_register,
         )
-        return {"job": job, "jobs": download_manager.list_jobs()}
+        return {
+            "job": job,
+            "jobs": download_manager.list_jobs(),
+            "incomplete": download_manager.list_incomplete_downloads(),
+        }
     except DownloadError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -826,6 +831,7 @@ async def api_start_model_download(payload: ModelDownloadPayload) -> dict[str, A
 def api_list_model_downloads() -> dict[str, Any]:
     return {
         "jobs": download_manager.list_jobs(),
+        "incomplete": download_manager.list_incomplete_downloads(),
         "local_files": _local_model_files_info(),
         "models": [_sanitize_model(m) for m in storage.get_models()],
     }
@@ -836,7 +842,22 @@ def api_cancel_model_download(job_id: str) -> dict[str, Any]:
     job = download_manager.cancel_download(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Téléchargement introuvable.")
-    return {"job": job, "jobs": download_manager.list_jobs()}
+    return {
+        "job": job,
+        "jobs": download_manager.list_jobs(),
+        "incomplete": download_manager.list_incomplete_downloads(),
+    }
+
+
+@app.delete("/api/models/incomplete-downloads/{filename}")
+def api_discard_incomplete_download(filename: str) -> dict[str, Any]:
+    try:
+        deleted = download_manager.discard_incomplete_download(filename)
+    except DownloadError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Téléchargement incomplet introuvable.")
+    return {"incomplete": download_manager.list_incomplete_downloads()}
 
 
 @app.delete("/api/models/local-files/{filename}")

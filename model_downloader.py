@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ipaddress
 import os
 import re
@@ -83,6 +84,40 @@ def sanitize_filename(raw_name: str) -> str:
 def part_path_for(filename: str) -> Path:
     """Stable partial-download path (same name across retries) so a cut download can resume."""
     return storage.MODELS_LOCAL_DIR / f".{sanitize_filename(filename)}.part"
+
+
+def _records_path() -> Path:
+    return storage.DATA_DIR / "downloads.json"
+
+
+def _load_download_records() -> dict[str, dict[str, Any]]:
+    """Metadata of resumable downloads (URL, source...) saved in data/downloads.json."""
+    data = storage.read_json(_records_path(), [])
+    records: dict[str, dict[str, Any]] = {}
+    if isinstance(data, list):
+        for item in data:
+            if isinstance(item, dict) and isinstance(item.get("filename"), str) and item["filename"]:
+                records[item["filename"]] = item
+    return records
+
+
+def _save_download_records(records: dict[str, dict[str, Any]]) -> None:
+    storage.write_json(_records_path(), sorted(records.values(), key=lambda r: str(r.get("created_at") or "")))
+
+
+def _update_record(filename: str, **fields: Any) -> None:
+    records = _load_download_records()
+    record = records.get(filename) or {"filename": filename, "created_at": datetime.now().isoformat(timespec="seconds")}
+    record.update(fields)
+    records[filename] = record
+    _save_download_records(records)
+
+
+def _remove_record(filename: str) -> None:
+    records = _load_download_records()
+    if filename in records:
+        del records[filename]
+        _save_download_records(records)
 
 
 def _parse_content_range(value: str | None) -> tuple[int | None, int | None, int | None]:
@@ -394,6 +429,13 @@ class ModelDownloadManager:
             "created_at": datetime.now().isoformat(timespec="seconds"),
         }
         self.jobs[job_id] = job
+        _update_record(
+            safe_name,
+            url=direct_url,
+            source=source,
+            auto_register=auto_register,
+            updated_at=datetime.now().isoformat(timespec="seconds"),
+        )
         task = asyncio.create_task(self._run_download(job_id, client_factory=client_factory))
         self._tasks[job_id] = task
         return dict(job)
@@ -408,28 +450,85 @@ class ModelDownloadManager:
             task.cancel()
         return dict(job)
 
-    def cleanup_orphan_parts(self) -> int:
-        """Delete leftover hidden .part files from previous runs (kept files of active jobs)."""
-        root = storage.MODELS_LOCAL_DIR
-        if not root.is_dir():
-            return 0
-        active = {
-            part_path_for(job["filename"]).name
-            for job in self.jobs.values()
-            if job.get("status") in ("queued", "downloading")
-        }
-        removed = 0
-        for path in root.iterdir():
-            if not path.is_file() or not path.name.startswith(".") or path.suffix != ".part":
-                continue
-            if path.name in active:
+    def list_incomplete_downloads(self) -> list[dict[str, Any]]:
+        """Partial downloads kept on disk after an interruption, resumable with the saved URL."""
+        records = _load_download_records()
+        active = {job["filename"] for job in self.jobs.values() if job.get("status") in ("queued", "downloading")}
+        items: list[dict[str, Any]] = []
+        for filename, record in records.items():
+            if filename in active or not record.get("url"):
                 continue
             try:
-                path.unlink()
-                removed += 1
-            except OSError:
+                part = part_path_for(filename)
+            except DownloadError:
                 continue
-        return removed
+            if not part.is_file():
+                continue
+            size = part.stat().st_size
+            total = record.get("total_bytes")
+            total = total if isinstance(total, int) and total > 0 else None
+            items.append(
+                {
+                    "filename": filename,
+                    "size_bytes": size,
+                    "total_bytes": total,
+                    "progress": min(99, int(size * 100 / total)) if total else 0,
+                    "source": record.get("source") or "",
+                    "url": record.get("url") or "",
+                    "auto_register": bool(record.get("auto_register", True)),
+                    "created_at": record.get("created_at") or "",
+                }
+            )
+        items.sort(key=lambda item: item["filename"].lower())
+        return items
+
+    def discard_incomplete_download(self, filename: str) -> bool:
+        """Delete a partial download file and its saved metadata."""
+        part = part_path_for(filename)
+        if any(
+            part_path_for(job["filename"]) == part and job.get("status") in ("queued", "downloading")
+            for job in self.jobs.values()
+        ):
+            raise DownloadError("Ce téléchargement est en cours : annulez-le d'abord.")
+        records = _load_download_records()
+        if not part.is_file() and filename not in records:
+            return False
+        if part.is_file():
+            try:
+                part.unlink()
+            except OSError as exc:
+                raise DownloadError(f"Impossible de supprimer le fichier partiel : {exc}") from exc
+        _remove_record(filename)
+        return True
+
+    def reconcile_partial_downloads(self) -> None:
+        """At startup: keep resumable .part files that have metadata, delete orphan .part files."""
+        root = storage.MODELS_LOCAL_DIR
+        records = _load_download_records()
+        kept: dict[str, dict[str, Any]] = {}
+        changed = False
+        for filename, record in records.items():
+            try:
+                part = part_path_for(filename)
+            except DownloadError:
+                changed = True
+                continue
+            if record.get("url") and part.is_file():
+                kept[filename] = record
+            else:
+                changed = True
+        if root.is_dir():
+            for path in root.iterdir():
+                if not path.is_file() or not path.name.startswith(".") or path.suffix != ".part":
+                    continue
+                if path.name[1 : -len(".part")] in kept:
+                    continue
+                try:
+                    path.unlink()
+                except OSError:
+                    continue
+        if changed or len(kept) != len(records):
+            _save_download_records(kept)
 
     async def _download_to_part(self, client: httpx.AsyncClient, job: dict[str, Any], part_path: Path) -> None:
         for _attempt in range(2):
@@ -475,6 +574,8 @@ class ModelDownloadManager:
                     job["downloaded_bytes"] = downloaded
                     if total_bytes:
                         job["progress"] = min(99, int(downloaded * 100 / total_bytes))
+                        with contextlib.suppress(OSError):
+                            _update_record(job["filename"], total_bytes=total_bytes)
                     with part_path.open("ab" if append else "wb") as out_file:
                         async for chunk in resp.aiter_bytes(chunk_size=CHUNK_SIZE):
                             if not chunk:
@@ -505,6 +606,8 @@ class ModelDownloadManager:
             os.replace(part_path, final_path)
             job["status"] = "completed"
             job["progress"] = 100
+            with contextlib.suppress(OSError):
+                _remove_record(job["filename"])
             if job["auto_register"]:
                 _register_downloaded_model(job["filename"], job["source"], job["url"])
         except asyncio.CancelledError:
@@ -512,11 +615,17 @@ class ModelDownloadManager:
             job["error"] = "Téléchargement annulé (relancez-le pour reprendre là où il s'est arrêté)."
             if part_path.is_file() and part_path.stat().st_size == 0:
                 part_path.unlink(missing_ok=True)
+            if not part_path.is_file():
+                with contextlib.suppress(OSError):
+                    _remove_record(job["filename"])
         except Exception as exc:
             job["status"] = "error"
             job["error"] = str(exc)
             if part_path.is_file() and part_path.stat().st_size == 0:
                 part_path.unlink(missing_ok=True)
+            if not part_path.is_file():
+                with contextlib.suppress(OSError):
+                    _remove_record(job["filename"])
         finally:
             self._tasks.pop(job_id, None)
 

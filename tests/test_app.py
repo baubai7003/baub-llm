@@ -352,3 +352,45 @@ def test_startup_cleans_orphan_part_files(isolated_storage, monkeypatch):
         assert not (root / ".ancien.gguf.part").exists()
         assert not (root / ".ancien.gguf.1234abcd.part").exists()
         assert (root / "garde.gguf").exists()
+
+
+def test_startup_keeps_resumable_parts_and_api_lists_incomplete(isolated_storage, monkeypatch):
+    import app as app_module
+    import storage
+
+    static = isolated_storage / "static"
+    static.mkdir()
+    (static / "index.html").write_text("<html></html>", encoding="utf-8")
+    monkeypatch.setattr(app_module, "STATIC_DIR", static)
+    root = isolated_storage / "models_locaux"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / ".garde.gguf.part").write_bytes(b"abc")
+    (root / ".orphelin.gguf.part").write_bytes(b"x")
+    storage.write_json(
+        storage.DATA_DIR / "downloads.json",
+        [
+            {
+                "filename": "garde.gguf",
+                "url": "https://huggingface.co/a/b/resolve/main/garde.gguf",
+                "source": "huggingface",
+                "auto_register": True,
+                "total_bytes": 6,
+            },
+            {"filename": "disparu.gguf", "url": "https://huggingface.co/a/b/resolve/main/disparu.gguf"},
+        ],
+    )
+
+    with TestClient(app_module.app, base_url="http://127.0.0.1:8000") as c:
+        assert (root / ".garde.gguf.part").is_file()
+        assert not (root / ".orphelin.gguf.part").exists()
+        listed = c.get("/api/models/downloads").json()["incomplete"]
+        assert [i["filename"] for i in listed] == ["garde.gguf"]
+        assert listed[0]["size_bytes"] == 3 and listed[0]["progress"] == 50
+        state_listed = c.get("/api/state").json()["incomplete_downloads"]
+        assert [i["filename"] for i in state_listed] == ["garde.gguf"]
+
+        r = c.delete("/api/models/incomplete-downloads/garde.gguf")
+        assert r.status_code == 200 and r.json()["incomplete"] == []
+        assert not (root / ".garde.gguf.part").exists()
+        assert c.delete("/api/models/incomplete-downloads/garde.gguf").status_code == 404
+        assert c.delete("/api/models/incomplete-downloads/%2Ecache.gguf").status_code == 400

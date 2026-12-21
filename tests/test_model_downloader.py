@@ -392,21 +392,127 @@ def test_start_download_rejects_duplicate_active_file(isolated_storage):
         )
 
 
-def test_cleanup_orphan_parts_removes_only_inactive_part_files(isolated_storage):
+def _write_download_records(records):
+    storage.write_json(storage.DATA_DIR / "downloads.json", records)
+
+
+def test_reconcile_keeps_resumable_parts_and_deletes_orphans(isolated_storage):
     root = storage.MODELS_LOCAL_DIR
     root.mkdir(parents=True, exist_ok=True)
-    (root / ".modele.gguf.part").write_bytes(b"x")
-    (root / ".modele.gguf.abcd1234.part").write_bytes(b"x")
-    (root / ".actif.gguf.part").write_bytes(b"x")
+    (root / ".garde.gguf.part").write_bytes(b"x" * 10)
+    (root / ".orphelin.gguf.part").write_bytes(b"x")
+    (root / ".legacy.gguf.abcd1234.part").write_bytes(b"x")
     (root / "modele.gguf").write_bytes(b"GGUF")
+    _write_download_records(
+        [
+            {
+                "filename": "garde.gguf",
+                "url": "https://huggingface.co/owner/repo/resolve/main/garde.gguf",
+                "source": "huggingface",
+                "auto_register": False,
+                "total_bytes": 100,
+                "created_at": "2026-01-01T10:00:00",
+            },
+            {"filename": "disparu.gguf", "url": "https://huggingface.co/o/r/resolve/main/disparu.gguf"},
+        ]
+    )
 
     manager = model_downloader.ModelDownloadManager()
-    manager.jobs["run"] = {"filename": "actif.gguf", "status": "downloading"}
-    removed = manager.cleanup_orphan_parts()
-    assert removed == 2
-    remaining = sorted(p.name for p in root.iterdir())
-    assert remaining == [".actif.gguf.part", "modele.gguf"]
+    manager.reconcile_partial_downloads()
+    assert sorted(p.name for p in root.iterdir()) == [".garde.gguf.part", "modele.gguf"]
+    saved = storage.read_json(storage.DATA_DIR / "downloads.json", [])
+    assert [r["filename"] for r in saved] == ["garde.gguf"]
 
-    manager.jobs.clear()
-    assert manager.cleanup_orphan_parts() == 1
-    assert sorted(p.name for p in root.iterdir()) == ["modele.gguf"]
+    incomplete = manager.list_incomplete_downloads()
+    assert len(incomplete) == 1
+    item = incomplete[0]
+    assert item["filename"] == "garde.gguf" and item["size_bytes"] == 10
+    assert item["total_bytes"] == 100 and item["progress"] == 10
+    assert item["auto_register"] is False
+    assert item["url"] == "https://huggingface.co/owner/repo/resolve/main/garde.gguf"
+
+
+def test_incomplete_download_resumes_after_restart(isolated_storage, monkeypatch):
+    monkeypatch.setattr(model_downloader, "CHUNK_SIZE", 64)
+    payload = b"a" * 64 + b"b" * 64
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.headers.get("range"))
+        if not request.headers.get("range"):
+            return httpx.Response(200, stream=_BrokenStream())
+        return httpx.Response(
+            206,
+            content=payload[64:],
+            headers={"content-range": f"bytes 64-{len(payload) - 1}/{len(payload)}"},
+        )
+
+    def factory():
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True)
+
+    first_manager = model_downloader.ModelDownloadManager()
+
+    async def first_run():
+        job = first_manager.start_download(
+            "https://huggingface.co/owner/repo/resolve/main/modele.gguf", client_factory=factory
+        )
+        for _ in range(300):
+            if first_manager.jobs[job["id"]]["status"] not in ("queued", "downloading"):
+                break
+            await asyncio.sleep(0.01)
+        return first_manager.jobs[job["id"]]
+
+    job = asyncio.run(first_run())
+    assert job["status"] == "error"
+    incomplete = first_manager.list_incomplete_downloads()
+    assert len(incomplete) == 1 and incomplete[0]["size_bytes"] == 64
+
+    # « redémarrage » : nouveau gestionnaire + réconciliation au démarrage
+    second_manager = model_downloader.ModelDownloadManager()
+    second_manager.reconcile_partial_downloads()
+    restored = second_manager.list_incomplete_downloads()
+    assert [i["filename"] for i in restored] == ["modele.gguf"]
+
+    async def second_run():
+        saved = restored[0]
+        job2 = second_manager.start_download(
+            saved["url"],
+            filename=saved["filename"],
+            auto_register=saved["auto_register"],
+            client_factory=factory,
+        )
+        for _ in range(300):
+            if second_manager.jobs[job2["id"]]["status"] not in ("queued", "downloading"):
+                break
+            await asyncio.sleep(0.01)
+        return second_manager.jobs[job2["id"]]
+
+    job2 = asyncio.run(second_run())
+    assert calls == [None, "bytes=64-"]
+    assert job2["status"] == "completed" and job2["resumed_from_bytes"] == 64
+    assert (storage.MODELS_LOCAL_DIR / "modele.gguf").read_bytes() == payload
+    assert second_manager.list_incomplete_downloads() == []
+    assert storage.read_json(storage.DATA_DIR / "downloads.json", []) == []
+
+
+def test_discard_incomplete_download_removes_part_and_record(isolated_storage):
+    root = storage.MODELS_LOCAL_DIR
+    root.mkdir(parents=True, exist_ok=True)
+    (root / ".modele.gguf.part").write_bytes(b"x" * 5)
+    _write_download_records(
+        [{"filename": "modele.gguf", "url": "https://huggingface.co/o/r/resolve/main/modele.gguf"}]
+    )
+    manager = model_downloader.ModelDownloadManager()
+
+    assert manager.discard_incomplete_download("modele.gguf") is True
+    assert not (root / ".modele.gguf.part").exists()
+    assert storage.read_json(storage.DATA_DIR / "downloads.json", []) == []
+    assert manager.discard_incomplete_download("modele.gguf") is False
+
+    (root / ".actif.gguf.part").write_bytes(b"x")
+    manager.jobs["run"] = {"filename": "actif.gguf", "status": "downloading"}
+    with pytest.raises(model_downloader.DownloadError, match="en cours"):
+        manager.discard_incomplete_download("actif.gguf")
+    assert (root / ".actif.gguf.part").exists()
+    with pytest.raises(model_downloader.DownloadError):
+        manager.discard_incomplete_download("..")
