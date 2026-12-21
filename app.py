@@ -15,6 +15,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
 
@@ -38,7 +39,14 @@ from model_downloader import (
     search_huggingface_models,
 )
 from plugin_manager import plugin_manager
-from providers import ProviderError, close_http_client, get_context_limit, refresh_context_limit, test_connection
+from providers import (
+    ProviderError,
+    close_http_client,
+    get_context_limit,
+    is_gguf_loaded,
+    refresh_context_limit,
+    test_connection,
+)
 from usage import summarize_usage
 
 STATIC_DIR = storage.BUNDLE_DIR / "static"
@@ -131,6 +139,42 @@ def _sanitize_model(model: dict[str, Any]) -> dict[str, Any]:
     copy["has_api_key"] = bool(raw_key.strip())
     copy["api_key_masked"] = _mask_api_key(raw_key)
     return copy
+
+
+def _model_uses_file(model: dict[str, Any], target: Path) -> bool:
+    raw = str(model.get("model_name") or "").strip()
+    if not raw:
+        return False
+    candidate = Path(raw)
+    paths = [candidate]
+    if not candidate.is_absolute():
+        paths.append(storage.MODELS_LOCAL_DIR / raw)
+    for path in paths:
+        try:
+            if path.resolve() == target:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _local_model_files_info() -> list[dict[str, Any]]:
+    """Local model files for the manager: quick compatibility + configured/in-memory state."""
+    files = list_local_model_files()
+    system = model_compat.get_system_info()
+    models = storage.get_models()
+    root = storage.MODELS_LOCAL_DIR.resolve()
+    for item in files:
+        target = (root / item["filename"]).resolve()
+        item["quick_compat"] = model_compat.assess_compatibility(
+            filename=item["filename"], size_bytes=item.get("size_bytes"), system=system
+        )
+        item["configured_model"] = next(
+            ({"id": m.get("id"), "name": m.get("name")} for m in models if _model_uses_file(m, target)),
+            None,
+        )
+        item["in_use"] = bool(item.get("is_gguf")) and is_gguf_loaded(target)
+    return files
 
 
 def _public_conversations(conversations: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -423,7 +467,7 @@ def api_state() -> dict[str, Any]:
     return {
         "config": storage.get_config(),
         "models": [_sanitize_model(m) for m in storage.get_models()],
-        "local_files": list_local_model_files(),
+        "local_files": _local_model_files_info(),
         "downloads": download_manager.list_jobs(),
         "plugins": plugin_manager.list_plugins(),
         "tasks": storage.get_tasks(),
@@ -761,7 +805,7 @@ async def api_start_model_download(payload: ModelDownloadPayload) -> dict[str, A
 def api_list_model_downloads() -> dict[str, Any]:
     return {
         "jobs": download_manager.list_jobs(),
-        "local_files": list_local_model_files(),
+        "local_files": _local_model_files_info(),
         "models": [_sanitize_model(m) for m in storage.get_models()],
     }
 
@@ -782,7 +826,7 @@ def api_delete_local_model_file(filename: str) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not deleted:
         raise HTTPException(status_code=404, detail="Fichier introuvable.")
-    return {"local_files": list_local_model_files()}
+    return {"local_files": _local_model_files_info()}
 
 
 @app.post("/api/config")

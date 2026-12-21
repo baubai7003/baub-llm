@@ -304,7 +304,14 @@ def delete_local_model_file(filename: str) -> bool:
         raise DownloadError("Accès refusé : chemin invalide.")
     if not target.exists() or not target.is_file():
         return False
-    target.unlink()
+    try:
+        target.unlink()
+    except PermissionError as exc:
+        raise DownloadError(
+            "Impossible de supprimer le fichier : il est utilisé par un modèle chargé en mémoire ou un autre programme."
+        ) from exc
+    except OSError as exc:
+        raise DownloadError(f"Impossible de supprimer le fichier : {exc}") from exc
     return True
 
 

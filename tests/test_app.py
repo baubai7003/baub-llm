@@ -193,3 +193,60 @@ def test_inspect_endpoint_adds_system_and_quick_compat(client, monkeypatch):
     assert body["system"]["llama_cpp_version"] == "0.3.38"
     assert body["files"][0]["quick_compat"]["level"] == "bad"
     assert body["files"][1]["quick_compat"]["level"] == "ok"
+
+
+def test_local_files_manager_enriches_and_deletes(client, isolated_storage, monkeypatch):
+    from test_model_compat import _system
+
+    import app as app_module
+    import storage
+
+    root = isolated_storage / "models_locaux"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "modele.gguf").write_bytes(b"0" * 16)
+    models = storage.get_models()
+    models.append(
+        {
+            "id": "local_gguf-test",
+            "name": "Modele local",
+            "provider": "local_gguf",
+            "location": "local",
+            "base_url": "",
+            "model_name": "modele.gguf",
+            "api_key": "",
+            "description": "",
+        }
+    )
+    storage.save_models(models)
+    monkeypatch.setattr(app_module.model_compat, "get_system_info", lambda: _system())
+
+    entry = client.get("/api/models/downloads").json()["local_files"][0]
+    assert entry["filename"] == "modele.gguf"
+    assert entry["quick_compat"]["level"] == "ok"
+    assert entry["configured_model"] == {"id": "local_gguf-test", "name": "Modele local"}
+    assert entry["in_use"] is False
+
+    state_entry = client.get("/api/state").json()["local_files"][0]
+    assert state_entry["configured_model"]["name"] == "Modele local"
+
+    deleted = client.delete("/api/models/local-files/modele.gguf")
+    assert deleted.status_code == 200 and deleted.json()["local_files"] == []
+    assert not (root / "modele.gguf").exists()
+
+
+def test_delete_locked_local_file_returns_explicit_error(client, isolated_storage, monkeypatch):
+    import app as app_module
+
+    root = isolated_storage / "models_locaux"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "charge.gguf").write_bytes(b"x")
+
+    def locked(name: str):
+        raise app_module.DownloadError(
+            "Impossible de supprimer le fichier : il est utilisé par un modèle chargé en mémoire."
+        )
+
+    monkeypatch.setattr(app_module, "delete_local_model_file", locked)
+    r = client.delete("/api/models/local-files/charge.gguf")
+    assert r.status_code == 400 and "chargé en mémoire" in r.json()["detail"]
+    assert (root / "charge.gguf").exists()

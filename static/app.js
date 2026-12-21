@@ -264,6 +264,7 @@ document.querySelectorAll(".nav-btn").forEach((btn) => {
     }
     if (btn.dataset.view === "models") {
       refreshSystemInfo();
+      refreshLocalFiles();
     }
   });
 });
@@ -759,6 +760,7 @@ function renderModelsView() {
         state.config = res.config;
         renderModelSelect();
         renderModelsView();
+        refreshLocalFiles();
       } catch (err) {
         showToast(err.message, true);
       }
@@ -977,9 +979,16 @@ function renderDownloadsSection() {
   if (!state.localFiles || state.localFiles.length === 0) {
     const empty = document.createElement("div");
     empty.className = "item-sub";
-    empty.textContent = "Aucun fichier téléchargé dans models_locaux/.";
+    empty.textContent = "Aucun fichier dans models_locaux/.";
     filesBox.appendChild(empty);
   } else {
+    const totalBytes = state.localFiles.reduce((sum, f) => sum + (f.size_bytes || 0), 0);
+    const summary = document.createElement("div");
+    summary.className = "item-sub";
+    const count = state.localFiles.length;
+    summary.textContent = `${count} fichier${count > 1 ? "s" : ""} • ${formatBytes(totalBytes)} au total`;
+    filesBox.appendChild(summary);
+
     state.localFiles.forEach((f) => {
       const box = document.createElement("div");
       box.className = "item-box";
@@ -995,6 +1004,31 @@ function renderDownloadsSection() {
       sizeSpan.textContent = formatBytes(f.size_bytes);
 
       top.append(title, sizeSpan);
+      box.appendChild(top);
+
+      if (f.is_gguf && (f.quick_compat || f.configured_model || f.in_use)) {
+        const compatLine = document.createElement("div");
+        compatLine.className = "compat-line";
+        if (f.quick_compat) {
+          const badge = document.createElement("span");
+          badge.className = `compat-badge ${f.quick_compat.level}`;
+          badge.textContent = COMPAT_QUICK_LABELS[f.quick_compat.level] || COMPAT_QUICK_LABELS.info;
+          compatLine.appendChild(badge);
+        }
+        if (f.configured_model) {
+          const cfgBadge = document.createElement("span");
+          cfgBadge.className = "badge server";
+          cfgBadge.textContent = `Configuré : ${f.configured_model.name}`;
+          compatLine.appendChild(cfgBadge);
+        }
+        if (f.in_use) {
+          const memBadge = document.createElement("span");
+          memBadge.className = "badge local";
+          memBadge.textContent = "Chargé en mémoire";
+          compatLine.appendChild(memBadge);
+        }
+        box.appendChild(compatLine);
+      }
 
       const actions = document.createElement("div");
       actions.className = "row-actions";
@@ -1018,6 +1052,7 @@ function renderDownloadsSection() {
             base_url: "",
             model_name: f.filename,
           });
+          showToast("Formulaire pré-rempli : cliquez sur « Enregistrer » pour ajouter ce modèle.");
         };
         actions.appendChild(useBtn);
       }
@@ -1025,22 +1060,51 @@ function renderDownloadsSection() {
       const delBtn = document.createElement("button");
       delBtn.className = "btn-small btn-danger";
       delBtn.textContent = "Supprimer";
+      let confirmTimer = 0;
       delBtn.onclick = async () => {
+        if (!confirmTimer) {
+          const parts = [`Cliquez à nouveau sur « Confirmer » pour supprimer ${f.filename} (${formatBytes(f.size_bytes)}).`];
+          if (f.configured_model) parts.push(`Il est utilisé par le modèle configuré « ${f.configured_model.name} ».`);
+          if (f.in_use) parts.push("Il est actuellement chargé en mémoire : la suppression peut échouer.");
+          showToast(parts.join(" "));
+          delBtn.textContent = "Confirmer";
+          confirmTimer = setTimeout(() => {
+            confirmTimer = 0;
+            delBtn.textContent = "Supprimer";
+          }, 5000);
+          return;
+        }
+        clearTimeout(confirmTimer);
+        confirmTimer = 0;
         try {
           const res = await api(`/api/models/local-files/${encodeURIComponent(f.filename)}`, {
             method: "DELETE",
           });
           state.localFiles = res.local_files;
           renderDownloadsSection();
+          showToast(`Fichier supprimé : ${f.filename}`);
         } catch (err) {
+          delBtn.textContent = "Supprimer";
           showToast(err.message, true);
         }
       };
       actions.appendChild(delBtn);
 
-      box.append(top, actions);
+      box.appendChild(actions);
       filesBox.appendChild(box);
     });
+  }
+}
+
+async function refreshLocalFiles() {
+  try {
+    const res = await api("/api/models/downloads");
+    state.downloads = res.jobs;
+    state.localFiles = res.local_files;
+    state.models = res.models;
+    renderDownloadsSection();
+  } catch {
+    // liste rafraîchie au prochain passage
   }
 }
 
@@ -1878,6 +1942,7 @@ document.getElementById("model-form").addEventListener("submit", async (e) => {
     fillModelForm({ provider: "ollama", location: "local", base_url: "http://localhost:11434" });
     renderModelSelect();
     renderModelsView();
+    refreshLocalFiles();
     showToast("Modèle enregistré.");
   } catch (err) {
     showToast(err.message, true);

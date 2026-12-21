@@ -39,6 +39,8 @@ DEFAULT_GGUF_CONTEXT = 4096
 _HTTP_CLIENT: httpx.AsyncClient | None = None
 _GGUF_CACHE: dict[str, tuple[Any, threading.Lock]] = {}
 _GGUF_LOAD_LOCK = threading.Lock()
+_GGUF_LOADED_PATHS: set[str] = set()
+_GGUF_STATE_LOCK = threading.Lock()
 _OLLAMA_CONTEXT_TTL = 600.0
 _OLLAMA_CONTEXT_FAIL_TTL = 30.0
 _ollama_context_cache: dict[str, tuple[float, int | None]] = {}
@@ -407,9 +409,18 @@ def _get_gguf_model(gguf_path: Path, n_ctx: int) -> tuple[Any, threading.Lock]:
             from llama_cpp import Llama  # type: ignore
 
             _GGUF_CACHE.clear()  # un seul modèle en mémoire à la fois
+            with _GGUF_STATE_LOCK:
+                _GGUF_LOADED_PATHS.clear()
             entry = (Llama(model_path=str(gguf_path.resolve()), n_ctx=n_ctx, verbose=False), threading.Lock())
             _GGUF_CACHE[key] = entry
+            with _GGUF_STATE_LOCK:
+                _GGUF_LOADED_PATHS.add(str(gguf_path.resolve()))
         return entry
+
+
+def is_gguf_loaded(gguf_path: Path) -> bool:
+    with _GGUF_STATE_LOCK:
+        return str(gguf_path.resolve()) in _GGUF_LOADED_PATHS
 
 
 def _format_gguf_diagnostic(report: dict[str, Any]) -> str:

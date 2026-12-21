@@ -1,6 +1,7 @@
 import asyncio
 import ipaddress
 import socket
+from pathlib import Path
 
 import httpx
 import pytest
@@ -144,6 +145,23 @@ def test_list_and_delete_local_models(isolated_storage):
     assert model_downloader.delete_local_model_file("a.gguf") is False
     with pytest.raises(model_downloader.DownloadError):
         model_downloader.delete_local_model_file("..")
+
+
+def test_delete_local_model_file_reports_locked_file(isolated_storage, monkeypatch):
+    root = storage.MODELS_LOCAL_DIR
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "locked.gguf").write_bytes(b"x")
+    real_unlink = Path.unlink
+
+    def fake_unlink(self, *args, **kwargs):
+        if self.name == "locked.gguf":
+            raise PermissionError(13, "fichier utilisé")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fake_unlink)
+    with pytest.raises(model_downloader.DownloadError, match="chargé en mémoire"):
+        model_downloader.delete_local_model_file("locked.gguf")
+    assert (root / "locked.gguf").exists()
 
 
 def _run_download(handler, start_kwargs=None, on_running=None):
