@@ -19,10 +19,22 @@ Une application simple et modulaire pour utiliser des modèles d'IA **locaux** (
 - `memory_store.py` — Mémoire à long terme (`data/memory.json`)
 - `backup.py` — Export / restauration des données utilisateur (archive `.zip` dans `data/sauvegardes/`)
 - `static/` — Interface web basique (HTML / CSS / JS sans build)
+- `installer/BaubLLM.iss` — Script Inno Setup de l'installateur Windows (installation par utilisateur, désinstallateur)
+- `build_exe.ps1` / `build_installer.ps1` — Construction de `BaubLLM.exe` et de l'installateur `dist\BaubLLM-Setup-<version>.exe`
 - `workspace_agent/` — Dossier sécurisé dans lequel l'agent peut lire/écrire des fichiers
 - `models_locaux/` — Modèles GGUF téléchargés
 - `tests/` — Tests automatiques (`python -m pytest`)
 - `data/` — Configuration, conversations (les textes des pièces jointes sont stockés à part dans `data/attachments/`), statistiques d'usage (`data/usage_stats.json`) et journal `baub.log`
+
+## Télécharger et installer (Windows)
+
+Téléchargez le fichier unique **`BaubLLM-Setup-<version>.exe`** sur la page [Releases](https://github.com/baubai7003/baub-llm/releases/latest), puis double-cliquez dessus.
+
+- Installation **par utilisateur** (sans droits administrateur) dans `%LOCALAPPDATA%\Programs\BaubLLM`, avec raccourci dans le menu Démarrer (et sur le Bureau en option).
+- Vos données (discussions, réglages, plugins, modèles GGUF dans `models_locaux/`) sont enregistrées dans ce dossier d'installation.
+- Désinstallation depuis **Paramètres Windows → Applications → Baub LLM** (ou le raccourci « Désinstaller Baub LLM ») : l'application et ses raccourcis sont retirés, mais vos discussions, plugins et modèles locaux sont **conservés** (à supprimer manuellement si vous ne les utilisez plus).
+- L'installateur n'est pas signé numériquement : au premier lancement, Windows SmartScreen peut afficher « Windows a protégé votre ordinateur » → **Informations complémentaires → Exécuter quand même**.
+- Le moteur GGUF intégré (`llama-cpp-python`) est compilé pour les processeurs x64 avec AVX2 ; avec un modèle sans GGUF direct (ou sur un PC plus ancien), passez par Ollama ou un serveur `llama-server` (API compatible OpenAI).
 
 ## Lancement rapide
 
@@ -88,6 +100,24 @@ Le workflow GitHub Actions (`.github/workflows/ci.yml`) lance `ruff` et les test
 
 Double-cliquez sur `Construire_exe.bat` (installe PyInstaller, lance les tests, puis construit `BaubLLM.exe` dans ce dossier).
 
+## Créer l'installateur Windows
+
+```powershell
+.\build_installer.ps1            # reconstruit BaubLLM.exe (tests + PyInstaller) puis l'installateur
+.\build_installer.ps1 -SkipExe   # réutilise dist\BaubLLM.exe déjà construit
+```
+
+Prérequis : [Inno Setup](https://jrsoftware.org/isdl.php) 6 ou 7 (`ISCC.exe` dans le PATH, dans `%LOCALAPPDATA%\Programs\Inno Setup 6`, dans `C:\Program Files (x86)\Inno Setup 6`, ou dossier indiqué par `INNO_SETUP_HOME`). Le résultat est `dist\BaubLLM-Setup-<version>.exe` (version lue dans `app.py`, script `installer\BaubLLM.iss`).
+
+## Publier une release GitHub
+
+Pousser un tag de version déclenche `.github/workflows/release.yml` : construction de `BaubLLM.exe` (tests + PyInstaller, moteur GGUF compilé en AVX2 avec repli sur la roue officielle), compilation de l'installateur Inno Setup, puis création de la release GitHub avec le fichier unique `BaubLLM-Setup-<version>.exe` :
+
+```powershell
+git tag v1.6.0
+git push origin v1.6.0
+```
+
 ## Vérifier la compatibilité avant de télécharger un modèle
 
 Dans **Modèles & Serveurs → Télécharger un modèle**, la ligne « Ce PC : … » rappelle la RAM, l'espace disque et la version du moteur GGUF intégré (`llama-cpp-python`).
@@ -119,6 +149,8 @@ En cas d'échec de chargement d'un modèle GGUF, le message d'erreur affiché da
 - **Contexte Ollama automatique** : la taille du contexte d'un modèle Ollama est lue via `/api/show` (et mise en cache) pour adapter l'historique, les pièces jointes et l'indicateur de contexte.
 - **Compatibilité avant téléchargement** : affichage de la RAM, du disque et du moteur GGUF de ce PC ; badge de compatibilité par fichier lors du listage d'un dépôt ; test détaillé (en-tête GGUF lu à distance par requêtes `Range`, architecture, quantification, RAM, disque, moteur) avant de télécharger un modèle ou sur un fichier local.
 - **Gestionnaire de modèles locaux** : dans **Modèles & Serveurs**, la liste des fichiers de `models_locaux/` affiche le nombre de fichiers et la taille totale, le vrai verdict de compatibilité GGUF (en-tête lu localement, avec cache : fichier incomplet/MTP, architecture, quantification, RAM, disque), l'état « Configuré : … » / « Chargé en mémoire », la vérification détaillée, la configuration en GGUF et la suppression en deux clics (message explicite si le fichier est verrouillé par un modèle chargé).
+- **Titres automatiques des discussions** : après la première réponse d'une nouvelle discussion, le modèle propose un titre court (2 à 6 mots) qui remplace le début du message ; il reste renommable à tout moment avec ✎ et un titre changé à la main n'est jamais écrasé.
+- **Installateur Windows** : un fichier unique `BaubLLM-Setup-<version>.exe` publié sur les releases GitHub (Inno Setup) installe l'application par utilisateur avec raccourcis et désinstallateur ; les discussions et modèles locaux sont conservés à la désinstallation.
 - **Détection des modèles** : dans le formulaire d'un modèle Ollama ou compatible OpenAI (LM Studio, vLLM, llama-server...), le bouton « 🔎 Détecter les modèles » interroge le serveur (`{URL}/api/tags` pour Ollama, `http://localhost:11434` par défaut ; `{URL}/models` pour compatible OpenAI, avec la clé API du formulaire ou la clé enregistrée) et liste les modèles disponibles ; un clic sur un modèle renseigne son nom technique.
 - **Reprise et suivi des téléchargements** : un téléchargement de modèle interrompu (coupure réseau, annulation ou fermeture de l'application) conserve sa partie cachée `.part` et ses métadonnées (`data/downloads.json`). Il apparaît dans **Téléchargements incomplets** avec les boutons **▶ Reprendre** (reprise via l'en-tête HTTP `Range` ; si le serveur refuse `Range`, le téléchargement redémarre proprement) et **Supprimer**. Seuls les `.part` orphelins sans métadonnées sont supprimés au démarrage. Pendant le téléchargement, la vitesse (Mo/s) et le temps restant estimé sont affichés.
 - **Sauvegarde & restauration** : dans **Tâches & Réglages**, exportez réglages, modèles configurés, discussions, pièces jointes, mémoire, profils, tâches et statistiques dans un `.zip` (`data/sauvegardes/`, 10 dernières conservées) et restaurez-le (confirmation en deux clics, sauvegarde de sécurité automatique de l'état courant avant remplacement). Les clés API chiffrées par DPAPI ne sont lisibles que sur le même PC et le même compte Windows.
