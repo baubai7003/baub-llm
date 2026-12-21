@@ -87,6 +87,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "confirm_dangerous_tools": True,
     "gguf_context_size": 4096,
     "memory_enabled": True,
+    "check_updates": True,
     "active_profile_id": "default",
     "custom_profiles": [],
     "enabled_plugins": [

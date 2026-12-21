@@ -30,6 +30,7 @@ import backup
 import memory_store
 import model_compat
 import storage
+import update_check
 from agent import broker, run_agent_chat, run_agent_stream
 from model_downloader import (
     DownloadError,
@@ -453,6 +454,7 @@ class ConfigPayload(BaseModel):
     memory_enabled: bool | None = None
     gguf_context_size: int | None = Field(default=None, ge=512, le=131072)
     enabled_plugins: list[str] | None = None
+    check_updates: bool | None = None
 
 
 class TaskPayload(BaseModel):
@@ -494,6 +496,11 @@ def api_state() -> dict[str, Any]:
         "conversations": _public_conversations(conversations),
         "profiles": storage.get_profiles(),
     }
+
+
+@app.get("/api/update-check")
+async def api_update_check() -> dict[str, Any]:
+    return await update_check.check_latest_release(app.version)
 
 
 @app.post("/api/chat")
@@ -1040,6 +1047,8 @@ def api_update_config(payload: ConfigPayload) -> dict[str, Any]:
         cfg["active_profile_id"] = payload.active_profile_id
     if payload.memory_enabled is not None:
         cfg["memory_enabled"] = payload.memory_enabled
+    if payload.check_updates is not None:
+        cfg["check_updates"] = payload.check_updates
     if payload.gguf_context_size is not None:
         cfg["gguf_context_size"] = payload.gguf_context_size
     if payload.confirm_dangerous_tools is not None:

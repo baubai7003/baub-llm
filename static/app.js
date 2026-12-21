@@ -1484,6 +1484,7 @@ function renderSettingsView() {
   document.getElementById("s-max-steps").value = state.config.max_agent_steps || 6;
   document.getElementById("s-confirm-tools").checked = state.config.confirm_dangerous_tools !== false;
   document.getElementById("s-memory-enabled").checked = state.config.memory_enabled !== false;
+  document.getElementById("s-check-updates").checked = state.config.check_updates !== false;
   document.getElementById("s-gguf-ctx").value = state.config.gguf_context_size || 4096;
 
   const list = document.getElementById("tasks-manage-list");
@@ -2341,6 +2342,7 @@ document.getElementById("settings-form").addEventListener("submit", async (e) =>
         max_agent_steps: Number(document.getElementById("s-max-steps").value) || 6,
         confirm_dangerous_tools: document.getElementById("s-confirm-tools").checked,
         memory_enabled: document.getElementById("s-memory-enabled").checked,
+        check_updates: document.getElementById("s-check-updates").checked,
         gguf_context_size: Number(document.getElementById("s-gguf-ctx").value) || 4096,
       }),
     });
@@ -2442,6 +2444,32 @@ document.getElementById("backup-restore-btn").addEventListener("click", async ()
   }
 });
 
+/* --- Mise à jour --- */
+async function checkForUpdates() {
+  try {
+    const res = await api("/api/update-check");
+    if (!res.update_available || !res.latest_version) return;
+    if (localStorage.getItem("baubDismissedUpdate") === res.latest_version) return;
+    const url = String(res.download_url || "");
+    if (!/^https:\/\//i.test(url)) return;
+    const banner = document.getElementById("update-banner");
+    banner.dataset.latestVersion = res.latest_version;
+    document.getElementById("update-banner-text").textContent =
+      `Version ${res.latest_version} disponible (installée : ${res.current_version}).`;
+    document.getElementById("update-banner-link").href = url;
+    banner.classList.remove("hidden");
+  } catch {
+    // Vérification facultative : silencieuse en cas d'échec.
+  }
+}
+
+document.getElementById("update-banner-close").addEventListener("click", () => {
+  const banner = document.getElementById("update-banner");
+  banner.classList.add("hidden");
+  const latest = banner.dataset.latestVersion || "";
+  if (latest) localStorage.setItem("baubDismissedUpdate", latest);
+});
+
 /* --- Init --- */
 async function init() {
   try {
@@ -2458,6 +2486,7 @@ async function init() {
     state.activeConvId = data.conversations[0]?.id || null;
     renderAll();
     scheduleDownloadPolling();
+    if (state.config.check_updates !== false) checkForUpdates();
   } catch (err) {
     showToast(`Impossible de charger l'application : ${err.message}`, true);
   }

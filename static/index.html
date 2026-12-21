@@ -40,6 +40,12 @@
 
     <!-- Main Content -->
     <main class="main">
+      <div id="update-banner" class="update-banner hidden" role="status">
+        <span id="update-banner-text"></span>
+        <a id="update-banner-link" href="#" target="_blank" rel="noopener noreferrer">Télécharger</a>
+        <button id="update-banner-close" type="button" class="btn-icon" title="Masquer pour cette version">✕</button>
+      </div>
+
       <!-- VIEW: CHAT -->
       <section id="view-chat" class="view active">
         <header class="topbar">
@@ -292,6 +298,10 @@
               <label class="checkbox-inline">
                 <input type="checkbox" id="s-memory-enabled" checked />
                 <span>Mémoire entre discussions (l'assistant retrouve les informations enregistrées)</span>
+              </label>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="s-check-updates" checked />
+                <span>Vérifier au démarrage si une nouvelle version est disponible (interroge les releases GitHub)</span>
               </label>
               <label class="checkbox-inline">
                 <input type="checkbox" id="s-confirm-tools" checked />

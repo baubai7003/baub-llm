@@ -580,3 +580,34 @@ def test_auto_title_conversation_keeps_manual_title_and_handles_errors(client, m
     conv3 = client.post("/api/conversations").json()["conversation"]
     assert client.post(f"/api/conversations/{conv3['id']}/auto-title", json={}).status_code == 400
     assert client.post("/api/conversations/inconnue/auto-title", json={}).status_code == 404
+
+
+def test_update_check_endpoint_and_config_flag(client, monkeypatch):
+    import app as app_module
+    import update_check
+
+    called = []
+
+    async def fake_check(current_version):
+        called.append(current_version)
+        return {
+            "current_version": current_version,
+            "latest_version": "9.9.9",
+            "update_available": True,
+            "download_url": "https://github.com/baubai7003/baub-llm/releases/download/v9.9.9/BaubLLM-Setup-9.9.9.exe",
+            "release_url": "https://github.com/baubai7003/baub-llm/releases/tag/v9.9.9",
+            "error": "",
+        }
+
+    monkeypatch.setattr(update_check, "check_latest_release", fake_check)
+    r = client.get("/api/update-check")
+    assert r.status_code == 200
+    data = r.json()
+    assert called == [app_module.app.version]
+    assert data["current_version"] == app_module.app.version
+    assert data["update_available"] is True and data["latest_version"] == "9.9.9"
+
+    assert client.get("/api/state").json()["config"]["check_updates"] is True
+    r = client.post("/api/config", json={"check_updates": False})
+    assert r.status_code == 200 and r.json()["config"]["check_updates"] is False
+    assert client.get("/api/state").json()["config"]["check_updates"] is False

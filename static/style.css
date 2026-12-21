@@ -251,6 +251,22 @@ body {
   min-width: 0;
 }
 
+.update-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 16px;
+  font-size: 13px;
+  background: var(--status-ok-bg);
+  border-bottom: 1px solid var(--status-ok-border);
+}
+
+.update-banner a {
+  margin-left: auto;
+  color: var(--primary);
+  font-weight: 600;
+}
+
 .view {
   display: none;
   flex: 1;
