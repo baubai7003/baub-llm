@@ -1,0 +1,26 @@
+# Environnements et caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Build PyInstaller (artefacts générés par build_exe.ps1)
+build/
+dist/
+BaubLLM.exe
+BaubLLM.spec
+
+# Données personnelles et modèles téléchargés
+data/
+models_locaux/
+documents/
+workspace_agent/
+*.log
+*.part
+
+# Secrets locaux
+.env
+
+# Roues Python construites localement (llama-cpp-python compatible avec ce CPU)
+wheels/

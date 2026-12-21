@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Baub LLM</title>
+  <link rel="icon" type="image/png" href="/static/icon.png" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div id="toast-banner" class="toast hidden" role="alert"></div>
+
+  <div class="layout">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="brand-row">
+        <div class="brand">
+          <h1>Baub LLM</h1>
+          <small>IA Locale, Serveur, Agent &amp; Plugins</small>
+        </div>
+        <button id="theme-toggle-btn" class="btn-icon" type="button" title="Changer de thème">🌙</button>
+      </div>
+
+      <nav class="nav-tabs">
+        <button class="nav-btn active" data-view="chat">💬 Chat &amp; Agent</button>
+        <button class="nav-btn" data-view="models">🖥️ Modèles &amp; Serveurs</button>
+        <button class="nav-btn" data-view="plugins">🔌 Plugins</button>
+        <button class="nav-btn" data-view="settings">⚙️ Tâches &amp; Réglages</button>
+      </nav>
+
+      <div class="sidebar-section">
+        <div class="section-header">
+          <span>Discussions</span>
+          <button id="new-chat-btn" class="btn-small">+ Nouveau</button>
+        </div>
+        <input type="search" id="conv-search" class="conv-search" placeholder="Rechercher dans les discussions..." />
+        <ul id="conv-list" class="conv-list"></ul>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <main class="main">
+      <!-- VIEW: CHAT -->
+      <section id="view-chat" class="view active">
+        <header class="topbar">
+          <div class="topbar-group">
+            <label for="model-select">Modèle :</label>
+            <select id="model-select"></select>
+            <label for="profile-select">Profil :</label>
+            <select id="profile-select" title="Comportement de l'assistant"></select>
+            <span id="model-badge" class="badge"></span>
+            <span id="token-badge" class="badge token-badge hidden"></span>
+          </div>
+          <div class="topbar-group">
+            <label class="toggle-agent">
+              <input type="checkbox" id="agent-toggle" checked />
+              <span>Mode Agent (avec plugins)</span>
+            </label>
+            <button id="export-chat-btn" type="button" class="btn-small" title="Exporter la discussion en Markdown">
+              ⬇️ Exporter
+            </button>
+          </div>
+        </header>
+
+        <div id="quick-tasks" class="quick-tasks"></div>
+
+        <div id="messages" class="messages"></div>
+
+        <div id="attach-chips" class="attach-chips hidden"></div>
+
+        <form id="chat-form" class="chat-form">
+          <button type="button" id="attach-btn" class="btn-icon" title="Joindre un fichier (PDF, Word, texte...)">📎</button>
+          <input
+            type="file"
+            id="file-input"
+            class="hidden"
+            multiple
+            accept=".txt,.md,.markdown,.rst,.csv,.tsv,.json,.log,.ini,.cfg,.yaml,.yml,.toml,.xml,.py,.js,.ts,.java,.c,.cpp,.h,.cs,.sql,.sh,.bat,.ps1,.kt,.go,.rs,.php,.rb,.css,.html,.htm,.docx,.pdf"
+          />
+          <textarea
+            id="chat-input"
+            rows="2"
+            placeholder="Écrivez votre message ou demandez une tâche à l'agent... (Entrée pour envoyer)"
+          ></textarea>
+          <button type="button" id="stop-btn" class="btn-stop hidden">Arrêter</button>
+          <button type="submit" id="send-btn" class="btn-primary">Envoyer</button>
+        </form>
+      </section>
+
+      <!-- VIEW: MODELS -->
+      <section id="view-models" class="view">
+        <h2>Modèles Locaux &amp; Serveurs Distants</h2>
+        <p class="hint">
+          Ajoutez ici vos modèles locaux (Ollama, LM Studio, llama.cpp, GGUF) ou des modèles hébergés sur un serveur distant compatible OpenAI.
+        </p>
+
+        <div class="grid-2">
+          <div class="card">
+            <h3>Modèles configurés</h3>
+            <div id="models-list" class="list-stack"></div>
+          </div>
+
+          <div class="card">
+            <h3>Ajouter / Modifier un modèle</h3>
+            <form id="model-form" class="form-stack">
+              <input type="hidden" id="m-id" />
+              <label>
+                Nom affiché
+                <input type="text" id="m-name" required placeholder="Ex: Ollama Mistral Local" />
+              </label>
+              <label>
+                Type de fournisseur
+                <select id="m-provider">
+                  <option value="ollama">Ollama (Local ou Serveur Ollama)</option>
+                  <option value="openai_compatible">API compatible OpenAI (Serveur / LM Studio / vLLM / Groq)</option>
+                  <option value="local_gguf">Fichier GGUF local (llama-cpp-python)</option>
+                  <option value="mock">Mode Démo hors-ligne</option>
+                </select>
+              </label>
+              <label>
+                Emplacement
+                <select id="m-location">
+                  <option value="local">Local (sur ce PC)</option>
+                  <option value="server">Serveur distant</option>
+                </select>
+              </label>
+              <label>
+                URL du serveur
+                <input type="text" id="m-url" placeholder="http://localhost:11434 ou https://api.openai.com/v1" />
+              </label>
+              <label>
+                Nom technique du modèle (ou chemin .gguf)
+                <input type="text" id="m-model-name" placeholder="Ex: llama3.2, gpt-4o-mini, ou chemin vers .gguf" />
+              </label>
+              <label>
+                Clé API (optionnel pour local)
+                <input type="password" id="m-api-key" placeholder="sk-..." autocomplete="new-password" />
+                <small id="m-api-key-hint" class="field-hint hidden"></small>
+              </label>
+              <label id="m-clear-key-row" class="checkbox-inline hidden">
+                <input type="checkbox" id="m-clear-key" />
+                <span>Effacer la clé API enregistrée</span>
+              </label>
+              <label>
+                Description
+                <input type="text" id="m-desc" placeholder="Note courte..." />
+              </label>
+
+              <div class="row-actions">
+                <button type="button" id="test-model-btn" class="btn-secondary">Tester &amp; Lister modèles</button>
+                <button type="submit" class="btn-primary">Enregistrer</button>
+                <button type="button" id="reset-model-btn" class="btn-ghost">Nouveau</button>
+              </div>
+              <div id="test-result" class="status-box hidden"></div>
+            </form>
+          </div>
+        </div>
+
+        <div class="card card-spaced">
+          <h3>Télécharger un modèle (Hugging Face / GitHub)</h3>
+          <p class="hint">
+            Collez une URL Hugging Face (<code>https://huggingface.co/auteur/modele</code> ou lien direct <code>.gguf</code>), une URL GitHub (dépôt ou release), ou recherchez un modèle GGUF sur Hugging Face.
+          </p>
+
+          <div id="dl-system-info" class="compat-system hidden"></div>
+
+          <div class="download-controls">
+            <input
+              type="text"
+              id="dl-query-input"
+              placeholder="Ex: bartowski/Llama-3.2-1B-Instruct-GGUF, URL GitHub/HF, ou mot-clé (ex: qwen gguf)"
+            />
+            <button type="button" id="dl-search-hf-btn" class="btn-secondary">🔍 Chercher sur HF</button>
+            <button type="button" id="dl-inspect-btn" class="btn-secondary">📂 Lister les fichiers</button>
+            <button type="button" id="dl-direct-btn" class="btn-primary">⬇️ Télécharger URL directe</button>
+          </div>
+
+          <div class="download-controls" style="margin-top: 8px;">
+            <button type="button" id="dl-check-btn" class="btn-secondary">🧪 Tester la compatibilité avec ce PC</button>
+            <span class="hint" style="margin: 0;">Collez l'URL directe d'un fichier <code>.gguf</code>, ou utilisez « Lister les fichiers » puis « 🧪 » sur la version voulue : RAM, espace disque et support du moteur GGUF sont vérifiés avant le téléchargement.</span>
+          </div>
+          <div id="dl-compat-report" class="compat-box hidden"></div>
+
+          <label class="checkbox-inline" style="margin-top: 8px; font-size: 13px;">
+            <input type="checkbox" id="dl-auto-register" checked />
+            <span>Ajouter automatiquement le fichier <code>.gguf</code> dans mes modèles configurés</span>
+          </label>
+
+          <div id="dl-status" class="status-box hidden"></div>
+          <div id="dl-results" class="list-stack" style="margin-top: 10px;"></div>
+
+          <div class="grid-2" style="margin-top: 16px;">
+            <div>
+              <h4>Téléchargements en cours / récents</h4>
+              <div id="dl-jobs-list" class="list-stack"></div>
+            </div>
+            <div>
+              <h4>Fichiers locaux (<code>models_locaux/</code>)</h4>
+              <div id="local-files-list" class="list-stack"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: PLUGINS -->
+      <section id="view-plugins" class="view">
+        <div class="section-header-page">
+          <div>
+            <h2>Plugins de l'Agent</h2>
+            <p class="hint">
+              Les plugins sont des fichiers Python dans le dossier <code>plugins/</code>. Activez ceux que l'agent peut utiliser.
+            </p>
+          </div>
+          <button id="reload-plugins-btn" class="btn-secondary">🔄 Recharger les plugins</button>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <h3>Plugins installés</h3>
+            <div id="plugins-list" class="list-stack"></div>
+          </div>
+
+          <div class="card">
+            <h3>Créer un squelette de plugin</h3>
+            <form id="plugin-form" class="form-stack">
+              <label>
+                Identifiant du fichier (sans espaces)
+                <input type="text" id="p-id" required placeholder="ex: meteo_perso" />
+              </label>
+              <label>
+                Nom du plugin
+                <input type="text" id="p-name" required placeholder="ex: Météo Perso" />
+              </label>
+              <label>
+                Description
+                <input type="text" id="p-desc" placeholder="Ce que fait le plugin" />
+              </label>
+              <label>
+                Nom de l'outil (pour l'agent)
+                <input type="text" id="p-tool-name" required placeholder="ex: get_weather" />
+              </label>
+              <label>
+                Description de l'outil
+                <input type="text" id="p-tool-desc" placeholder="Quand l'agent doit-il l'appeler ?" />
+              </label>
+              <button type="submit" class="btn-primary">Créer le fichier plugin</button>
+              <div id="plugin-create-msg" class="status-box hidden"></div>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: SETTINGS & TASKS -->
+      <section id="view-settings" class="view">
+        <h2>Tâches rapides &amp; Réglages de l'Agent</h2>
+
+        <div class="grid-2">
+          <div class="card">
+            <h3>Réglages généraux</h3>
+            <form id="settings-form" class="form-stack">
+              <label>
+                Prompt système (comportement de l'IA)
+                <textarea id="s-system-prompt" rows="5"></textarea>
+              </label>
+              <label>
+                Température (créativité : 0.0 = précis, 1.0+ = créatif)
+                <input type="number" id="s-temperature" min="0" max="2" step="0.1" value="0.7" />
+              </label>
+              <label>
+                Nombre maximum d'étapes de l'agent
+                <input type="number" id="s-max-steps" min="1" max="15" value="6" />
+              </label>
+              <label>
+                Taille du contexte des modèles GGUF locaux (tokens ; plus grand = plus de mémoire vive utilisée)
+                <input type="number" id="s-gguf-ctx" min="512" max="131072" step="512" value="4096" />
+              </label>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="s-memory-enabled" checked />
+                <span>Mémoire entre discussions (l'assistant retrouve les informations enregistrées)</span>
+              </label>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="s-confirm-tools" checked />
+                <span>Demander confirmation avant les outils sensibles (écriture de fichiers, accès web, suppression de notes)</span>
+              </label>
+              <button type="submit" class="btn-primary">Sauvegarder les réglages</button>
+              <div id="settings-msg" class="status-box hidden"></div>
+            </form>
+          </div>
+
+          <div class="card">
+            <h3>Profils de comportement</h3>
+            <p class="hint">
+              Un profil ajoute des instructions au prompt système (choisissez-le en haut du chat).
+              Les profils fournis ne sont pas modifiables ; créez les vôtres ci-dessous.
+            </p>
+            <div id="profiles-list" class="list-stack"></div>
+            <form id="profile-form" class="form-stack" style="margin-top: 10px;">
+              <label>
+                Nom du profil
+                <input type="text" id="prof-name" maxlength="40" required placeholder="Ex: Relecteur" />
+              </label>
+              <label>
+                Instructions
+                <textarea id="prof-prompt" rows="3" maxlength="4000" required placeholder="Ex: Relis mes textes et corrige uniquement les fautes."></textarea>
+              </label>
+              <button type="submit" class="btn-primary">Créer le profil</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <h3>Mémoire de l'assistant</h3>
+            <p class="hint">
+              Informations retenues d'une discussion à l'autre, stockées sur ce PC (<code>data/memory.json</code>).
+              Demandez à l'agent « retiens que… » ou ajoutez-les ici. Avec un modèle sur serveur distant,
+              elles sont envoyées à ce serveur.
+            </p>
+            <div id="memory-list" class="list-stack"></div>
+            <form id="memory-form" class="form-stack" style="margin-top: 10px;">
+              <label>
+                Ajouter un souvenir
+                <input type="text" id="mem-text" maxlength="500" required placeholder="Ex: Je préfère des réponses courtes." />
+              </label>
+              <button type="submit" class="btn-primary">Ajouter à la mémoire</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <h3>Statistiques d'usage</h3>
+            <p class="hint">
+              Tokens consommés par modèle (chiffres réels annoncés par le serveur, ou estimés sinon),
+              conservés sur ce PC dans <code>data/usage_stats.json</code> (500 dernières réponses).
+            </p>
+            <div id="usage-stats" class="list-stack"></div>
+            <div style="margin-top: 10px; display: flex; gap: 8px;">
+              <button type="button" id="usage-refresh-btn" class="btn-small">Actualiser</button>
+              <button type="button" id="usage-reset-btn" class="btn-small btn-danger">Réinitialiser</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Tâches rapides (1-clic dans le chat)</h3>
+            <div id="tasks-manage-list" class="list-stack"></div>
+            <hr />
+            <form id="task-form" class="form-stack">
+              <label>
+                Titre du bouton
+                <input type="text" id="t-title" required placeholder="Ex: Résumer mes tâches" />
+              </label>
+              <label>
+                Instruction envoyée à l'agent
+                <textarea id="t-prompt" rows="3" required placeholder="Ex: Liste mes notes et trie-les par priorité."></textarea>
+              </label>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="t-use-agent" checked />
+                <span>Activer le Mode Agent</span>
+              </label>
+              <button type="submit" class="btn-primary">Ajouter cette tâche</button>
+            </form>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

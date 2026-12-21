@@ -1,0 +1,150 @@
+# Baub LLM
+
+Une application simple et modulaire pour utiliser des modèles d'IA **locaux** (Ollama, LM Studio, llama.cpp...) et sur **serveur distant** (API compatibles OpenAI), avec un **mode Agent** capable d'exécuter des tâches et un **système de plugins** en Python.
+
+## Structure du projet
+
+- `app.py` — Serveur FastAPI principal et routes API
+- `storage.py` — Gestion simple des fichiers JSON (`data/`)
+- `providers.py` — Connexion aux modèles locaux (Ollama) et serveurs distants (OpenAI-compatible) + mode Démo hors-ligne
+- `model_downloader.py` — Recherche et téléchargement de modèles (Hugging Face / GitHub) dans `models_locaux/`
+- `model_compat.py` — Vérification de compatibilité d'un modèle avec ce PC (RAM, disque, en-tête GGUF, moteur `llama-cpp-python`) avant téléchargement
+- `plugin_manager.py` — Chargement dynamique des plugins depuis `plugins/` (seuls les plugins activés sont exécutés)
+- `agent.py` — Boucle d'agent simple (raisonnement + appel d'outils des plugins)
+- `plugins/` — Dossier des plugins Python (ex: calculatrice, notes/tâches, fichiers locaux, web, documents)
+- `documents/` — Vos documents pour le plugin de recherche (PDF, Word, texte)
+- `usage.py` — Comptage des tokens et agrégation des statistiques d'usage
+- `secret_store.py` — Chiffrement Windows (DPAPI) des clés API enregistrées
+- `doc_reader.py` / `attachments.py` — Lecture des documents et pièces jointes
+- `memory_store.py` — Mémoire à long terme (`data/memory.json`)
+- `static/` — Interface web basique (HTML / CSS / JS sans build)
+- `workspace_agent/` — Dossier sécurisé dans lequel l'agent peut lire/écrire des fichiers
+- `models_locaux/` — Modèles GGUF téléchargés
+- `tests/` — Tests automatiques (`python -m pytest`)
+- `data/` — Configuration, conversations (les textes des pièces jointes sont stockés à part dans `data/attachments/`), statistiques d'usage (`data/usage_stats.json`) et journal `baub.log`
+
+## Lancement rapide
+
+```powershell
+python app.py
+```
+
+Puis ouvrir dans votre navigateur : `http://127.0.0.1:8000`
+
+## Ajouter un plugin
+
+Créez un fichier `.py` dans `plugins/` (ex: `plugins/mon_plugin.py`) avec :
+
+```python
+PLUGIN_INFO = {
+    "id": "mon_plugin",
+    "name": "Mon Plugin",
+    "description": "Ce que fait mon plugin",
+    "version": "1.0.0",
+}
+
+def ma_fonction(arguments: dict) -> str:
+    texte = arguments.get("texte", "")
+    return f"Résultat : {texte}"
+
+TOOLS = [
+    {
+        "name": "mon_outil",
+        "description": "Décrit quand l'agent doit utiliser cet outil",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "texte": {"type": "string", "description": "Le texte à traiter"}
+            },
+            "required": ["texte"],
+        },
+        "handler": ma_fonction,
+    }
+]
+```
+
+Cliquez ensuite sur **Recharger** dans l'onglet **Plugins** de l'interface.
+
+## Sécurité
+
+- Le serveur écoute uniquement sur `127.0.0.1` et refuse les requêtes dont l'hôte ou l'origine ne sont pas locaux (variable `BAUB_ALLOWED_HOSTS` pour ajouter des hôtes autorisés).
+- Un plugin désactivé n'est jamais exécuté ; un plugin activé a accès à tout votre PC : n'activez que des plugins de confiance.
+- Les outils marqués `"dangerous": True` dans leur plugin (écriture de fichier, lecture web, suppression de note) demandent une confirmation dans le chat avant de s'exécuter (réglable dans **Tâches & Réglages**). Ajoutez `"dangerous": True` à tout outil de plugin sensible.
+- Les arguments des outils sont vérifiés (champs obligatoires, types), chaque outil a un délai maximum de 30 s et ses résultats sont limités à 8000 caractères.
+- Les clés API enregistrées (`models.json`, `brave_api_key` dans `config.json`) sont chiffrées avec Windows DPAPI : illisibles pour un autre compte Windows ou sur un autre PC. Les anciennes clés en clair restent lisibles et sont chiffrées au prochain enregistrement des réglages.
+
+## Développement
+
+```powershell
+pip install -r requirements-dev.txt
+python -m ruff check .
+python -m pytest
+```
+
+Le workflow GitHub Actions (`.github/workflows/ci.yml`) lance `ruff` et les tests sur Windows et Linux (Python 3.12 et 3.13).
+
+## Créer BaubLLM.exe
+
+Double-cliquez sur `Construire_exe.bat` (installe PyInstaller, lance les tests, puis construit `BaubLLM.exe` dans ce dossier).
+
+## Vérifier la compatibilité avant de télécharger un modèle
+
+Dans **Modèles & Serveurs → Télécharger un modèle**, la ligne « Ce PC : … » rappelle la RAM, l'espace disque et la version du moteur GGUF intégré (`llama-cpp-python`).
+
+- **Lister les fichiers** d'un dépôt Hugging Face / GitHub affiche pour chaque fichier un badge de compatibilité selon sa taille (✅ compatible, ⚠️ limite, ❌ trop gros pour la RAM ou le disque).
+- Le bouton **🧪 Tester la compatibilité avec ce PC** (ou **🧪 Vérifier** sur un fichier déjà présent dans `models_locaux/`, ou **🧪** sur un fichier listé) lit l'en-tête du GGUF — localement, ou à distance par requêtes HTTP `Range` sans télécharger le fichier — et vérifie : espace disque, RAM, architecture du modèle (`general.architecture`) et types de quantification par rapport au moteur `llama-cpp-python` installé. Le rapport détaille chaque point (✅ / ⚠️ / ❌).
+- Si le fichier est hébergé sur un serveur sans lecture partielle (`Range`), seule la taille est vérifiée.
+- Les fichiers incomplets ou auxiliaires sont signalés : un module MTP/draft (ex. `mtp-...gguf`) ne contient que la couche de prédiction supplémentaire et ne peut pas être chargé seul ; un modèle découpé en plusieurs fichiers (`-00001-of-00002.gguf`) est signalé comme nécessitant toutes ses parties.
+
+## Dépannage : « Impossible de charger le modèle GGUF »
+
+Un modèle récent (nouvelle architecture ou nouveau type de quantification, ex. Inkling 2) peut être refusé par le moteur `llama-cpp-python` installé dans `.venv` s'il est trop ancien. Deux solutions :
+
+- Mettre à jour `llama-cpp-python` dans le venv (`pip install -U llama-cpp-python`), puis reconstruire `BaubLLM.exe` si vous l'utilisez ;
+- ou lancer le modèle avec un `llama-server` récent (`winget install llama.cpp`, puis `llama serve -m <fichier.gguf>`) et l'ajouter dans **Modèles & Serveurs** avec le fournisseur « API compatible OpenAI » et l'URL `http://127.0.0.1:8080/v1`.
+
+Sur ce PC (Ryzen 5 7430U), la roue officielle `llama-cpp-python 0.3.38` pour Windows plante au démarrage (`0xc000001d`, instruction illégale). Une roue 0.3.38 compilée localement pour ce processeur est conservée dans `wheels/` ; pour la réinstaller :
+
+```powershell
+.venv\Scripts\python -m pip install --force-reinstall --no-deps wheels\llama_cpp_python-0.3.38-py3-none-win_amd64.whl
+```
+
+En cas d'échec de chargement d'un modèle GGUF, le message d'erreur affiché dans le chat inclut automatiquement le diagnostic du fichier (en-tête GGUF lu localement : architecture, nombre de couches, quantification, fichier incomplet ou module MTP, compatibilité avec le moteur installé, RAM et disque).
+
+## Nouveautés de la version 1.6
+
+- **Clés API chiffrées** : les clés enregistrées (`models.json`, `brave_api_key` dans `config.json`) sont protégées par Windows DPAPI (illisibles depuis un autre compte Windows ou un autre PC).
+- **Statistiques d'usage** : tokens envoyés/générés par modèle, nombre de réponses et temps passé, conservés dans `data/usage_stats.json` et consultables dans **Tâches & Réglages → Statistiques d'usage** (500 dernières réponses, réinitialisables).
+- **Contexte Ollama automatique** : la taille du contexte d'un modèle Ollama est lue via `/api/show` (et mise en cache) pour adapter l'historique, les pièces jointes et l'indicateur de contexte.
+- **Compatibilité avant téléchargement** : affichage de la RAM, du disque et du moteur GGUF de ce PC ; badge de compatibilité par fichier lors du listage d'un dépôt ; test détaillé (en-tête GGUF lu à distance par requêtes `Range`, architecture, quantification, RAM, disque, moteur) avant de télécharger un modèle ou sur un fichier local.
+- **Fiabilité** : une discussion renommée ou créée pendant une génération n'est plus écrasée ; « Régénérer » / « Modifier » ne détruit plus l'historique si le modèle échoue ; « Arrêter » enregistre la réponse partielle (« Génération interrompue ») ; message explicite si un modèle GGUF récent n'est pas pris en charge par le moteur `llama-cpp-python` installé (voir Dépannage).
+- **Streaming GGUF réel** : les modèles GGUF locaux répondent token par token ; une seule instance du modèle est chargée et partagée.
+- **Qualité** : `ruff` + intégration continue GitHub Actions (`.github/workflows/ci.yml`).
+
+## Nouveautés de la version 1.5
+
+- **Pièces jointes** : bouton 📎 (ou glisser-déposer) pour joindre PDF, Word et fichiers texte à un message. Le texte est transmis au modèle (tronqué si la fenêtre de contexte est petite) et reste disponible pour la suite de la discussion. Les images ne sont pas prises en charge.
+- **Régénérer** la dernière réponse et **modifier** un message déjà envoyé (la suite est alors refaite).
+- **Recherche** dans toutes les discussions (titre et contenu), au-dessus de la liste.
+- **Profils de comportement** (Traducteur, Développeur, Professeur, Rédacteur, Réponses courtes) et profils personnalisés, choisis en haut du chat.
+- **Tableaux Markdown** affichés correctement.
+
+## Nouveautés de la version 1.4
+
+- **Mémoire entre discussions** : l'assistant retient des informations sur vous (préférences, projets). Elles sont ajoutées automatiquement à chaque discussion. L'agent peut en enregistrer avec l'outil `remember` (validation demandée à chaque fois) ; vous les gérez dans **Tâches & Réglages → Mémoire de l'assistant** (`data/memory.json`). Désactivable d'une case à cocher.
+- **Recherche web** : plugin « Recherche Web » (DuckDuckGo sans clé ; Brave Search si vous définissez `BRAVE_API_KEY` ou `brave_api_key` dans `data/config.json`). La requête est envoyée à un service externe : confirmation demandée avant chaque recherche.
+
+## Nouveautés de la version 1.3
+
+- **Appel d'outils natif** : avec Ollama et les serveurs compatibles OpenAI, l'agent utilise le mécanisme officiel d'appel d'outils (bien plus fiable que le texte). Si le modèle ne le gère pas, l'application repasse automatiquement sur l'ancien mode texte. Les modèles GGUF directs restent en mode texte.
+- **Documents locaux (RAG)** : déposez vos PDF, fichiers Word et textes dans le dossier `documents/` ; l'agent les retrouve avec le plugin « Documents locaux » (à activer dans l'onglet Plugins). Recherche par mots-clés BM25, 100 % hors-ligne. Avec un modèle sur serveur distant, les extraits trouvés sont envoyés à ce serveur.
+- **Compteur de tokens** : tokens réels (↑ envoyés, ↓ générés), vitesse et durée sous chaque réponse, compteur en direct pendant la génération, et indicateur de contexte en haut du chat.
+- **Taille du contexte GGUF** réglable (Tâches & Réglages) ; l'historique envoyé s'adapte à la fenêtre du modèle.
+
+## Nouveautés de la version 1.2
+
+- Streaming réel en mode agent (les appels d'outils ne s'affichent plus, la réponse finale arrive token par token).
+- Historique limité par taille (`max_context_chars`, 24 000 caractères par défaut) au lieu d'un simple nombre de messages.
+- Détection des appels d'outils répétés ou mal formés, validation des arguments, timeout.
+- Export d'une discussion : `GET /api/conversations/{id}/export?format=md|json`.
+- Journal d'activité dans `data/baub.log`.
