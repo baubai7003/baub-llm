@@ -475,3 +475,108 @@ def test_detect_models_endpoint_errors_and_empty(client, monkeypatch):
     monkeypatch.setattr(app_module, "list_openai_models", fake_down)
     r = client.post("/api/models/detect", json={"provider": "openai_compatible", "base_url": "http://refus.test"})
     assert r.status_code == 502 and "HTTP 401" in r.json()["detail"]
+
+
+def test_auto_title_cleanup_helper():
+    import app as app_module
+
+    assert app_module._clean_generated_title('Titre : "Recette facile"\nExplication') == "Recette facile"
+    assert app_module._clean_generated_title("  **Bonjour le monde**.  ") == "Bonjour le monde"
+    long_title = app_module._clean_generated_title("mot " * 30)
+    assert len(long_title) == 60 and long_title.endswith("...")
+    assert app_module._clean_generated_title("   ") == ""
+    assert app_module._is_auto_title("Nouvelle discussion", "x")
+    assert app_module._is_auto_title("Bonjour", "Bonjour")
+    assert not app_module._is_auto_title("Mon titre", "Bonjour")
+
+
+def test_auto_title_conversation_renames_auto_titled_chat(client, monkeypatch):
+    import app as app_module
+    import storage
+
+    conv = client.post("/api/conversations").json()["conversation"]
+    r = client.post(
+        "/api/chat",
+        json={"conversation_id": conv["id"], "message": "Comment préparer un gâteau au chocolat ?", "use_agent": False},
+    )
+    assert r.status_code == 200
+    assert r.json()["conversation"]["title"].startswith("Comment préparer")
+
+    model = client.post(
+        "/api/models",
+        json={
+            "name": "Serveur test",
+            "provider": "openai_compatible",
+            "location": "server",
+            "base_url": "https://exemple.invalid/v1",
+            "model_name": "m",
+        },
+    ).json()["model"]
+    calls = {}
+
+    async def fake_chat(model_cfg, messages, temperature=0.7):
+        calls["model_id"] = model_cfg["id"]
+        calls["messages"] = messages
+        calls["temperature"] = temperature
+        return 'Titre : "Gâteau au chocolat"\nExplication ignorée'
+
+    monkeypatch.setattr(app_module, "chat_with_model", fake_chat)
+    r = client.post(f"/api/conversations/{conv['id']}/auto-title", json={"model_id": model["id"]})
+    assert r.status_code == 200
+    assert r.json() == {"title": "Gâteau au chocolat", "changed": True}
+    assert calls["model_id"] == model["id"] and calls["temperature"] == 0.2
+    assert calls["messages"][-1]["content"] == "Comment préparer un gâteau au chocolat ?"
+    stored = next(c for c in storage.get_conversations() if c["id"] == conv["id"])
+    assert stored["title"] == "Gâteau au chocolat"
+
+    calls.clear()
+    r = client.post(f"/api/conversations/{conv['id']}/auto-title", json={"model_id": model["id"]})
+    assert r.status_code == 200 and r.json() == {"title": "Gâteau au chocolat", "changed": False}
+    assert calls == {}
+
+
+def test_auto_title_conversation_keeps_manual_title_and_handles_errors(client, monkeypatch):
+    import app as app_module
+
+    conv = client.post("/api/conversations").json()["conversation"]
+    client.post("/api/chat", json={"conversation_id": conv["id"], "message": "Bonjour", "use_agent": False})
+
+    # Mode Démo : aucun titre généré, le titre provisoire reste.
+    r = client.post(f"/api/conversations/{conv['id']}/auto-title", json={})
+    assert r.status_code == 200 and r.json() == {"title": "Bonjour", "changed": False}
+
+    client.patch(f"/api/conversations/{conv['id']}", json={"title": "Mon titre"})
+    called = []
+
+    async def fake_chat(model_cfg, messages, temperature=0.7):
+        called.append(True)
+        return "Autre titre"
+
+    monkeypatch.setattr(app_module, "chat_with_model", fake_chat)
+    r = client.post(f"/api/conversations/{conv['id']}/auto-title", json={})
+    assert r.status_code == 200 and r.json() == {"title": "Mon titre", "changed": False}
+    assert called == []
+
+    conv2 = client.post("/api/conversations").json()["conversation"]
+    client.post("/api/chat", json={"conversation_id": conv2["id"], "message": "Sujet", "use_agent": False})
+
+    async def failing_chat(model_cfg, messages, temperature=0.7):
+        raise app_module.ProviderError("Serveur indisponible")
+
+    model = client.post(
+        "/api/models",
+        json={
+            "name": "Serveur test",
+            "provider": "openai_compatible",
+            "location": "server",
+            "base_url": "https://exemple.invalid/v1",
+            "model_name": "m",
+        },
+    ).json()["model"]
+    monkeypatch.setattr(app_module, "chat_with_model", failing_chat)
+    r = client.post(f"/api/conversations/{conv2['id']}/auto-title", json={"model_id": model["id"]})
+    assert r.status_code == 502 and "Serveur indisponible" in r.json()["detail"]
+
+    conv3 = client.post("/api/conversations").json()["conversation"]
+    assert client.post(f"/api/conversations/{conv3['id']}/auto-title", json={}).status_code == 400
+    assert client.post("/api/conversations/inconnue/auto-title", json={}).status_code == 404

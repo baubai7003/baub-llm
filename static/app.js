@@ -1838,6 +1838,7 @@ async function sendMessage(overrideText = null, overrideAgent = null, opts = {})
   const modelId = document.getElementById("model-select").value;
   const modelObj = state.models.find((m) => m.id === modelId);
   const conv = getActiveConversation();
+  const wasEmptyConversation = !!conv && (conv.messages || []).length === 0 && !isRegenerate;
 
   if (overrideText === null && !isRegenerate) input.value = "";
   state.busy = true;
@@ -1927,6 +1928,7 @@ async function sendMessage(overrideText = null, overrideAgent = null, opts = {})
     const reader = res.body.getReader();
     const decoder = new TextDecoder("utf-8");
     let buffer = "";
+    let completedConvId = null;
 
     while (true) {
       const { value, done } = await reader.read();
@@ -1970,8 +1972,12 @@ async function sendMessage(overrideText = null, overrideAgent = null, opts = {})
           if (idx >= 0) state.conversations[idx] = evt.conversation;
           else state.conversations.unshift(evt.conversation);
           state.activeConvId = evt.conversation.id;
+          completedConvId = evt.conversation.id;
         }
       }
+    }
+    if (wasEmptyConversation && completedConvId) {
+      autoTitleConversation(completedConvId, modelId);
     }
   } catch (err) {
     if (err.name === "AbortError") {
@@ -1997,6 +2003,23 @@ async function sendMessage(overrideText = null, overrideAgent = null, opts = {})
     stopBtn.classList.add("hidden");
     renderConversations();
     renderMessages();
+  }
+}
+
+async function autoTitleConversation(convId, modelId) {
+  try {
+    const res = await api(`/api/conversations/${convId}/auto-title`, {
+      method: "POST",
+      body: JSON.stringify({ model_id: modelId }),
+    });
+    if (!res.changed || !res.title) return;
+    const target = state.conversations.find((c) => c.id === convId);
+    if (target) {
+      target.title = res.title;
+      renderConversations();
+    }
+  } catch {
+    // Titre automatique facultatif : en cas d'échec, le titre provisoire est conservé.
   }
 }
 

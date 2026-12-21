@@ -42,6 +42,7 @@ from model_downloader import (
 from plugin_manager import plugin_manager
 from providers import (
     ProviderError,
+    chat_with_model,
     close_http_client,
     get_context_limit,
     is_gguf_loaded,
@@ -403,6 +404,10 @@ class ConversationRenamePayload(BaseModel):
     title: str
 
 
+class AutoTitlePayload(BaseModel):
+    model_id: str | None = None
+
+
 class ModelPayload(BaseModel):
     id: str | None = None
     name: str
@@ -685,6 +690,71 @@ def api_rename_conversation(conv_id: str, payload: ConversationRenamePayload) ->
     conv["title"] = title[:80]
     storage.save_conversations(conversations)
     return {"conversation": _public_conversation(conv), "conversations": _public_conversations(conversations)}
+
+
+def _is_auto_title(title: str, first_user_text: str) -> bool:
+    typed = first_user_text.strip()
+    auto = typed[:42] + ("..." if len(typed) > 42 else "")
+    return title in ("", "Nouvelle discussion", "Première discussion") or title == auto
+
+
+def _clean_generated_title(raw: str) -> str:
+    line = next((ln.strip() for ln in str(raw or "").splitlines() if ln.strip()), "")
+    line = re.sub(r"^(?:titre|title)\s*:\s*", "", line, flags=re.IGNORECASE)
+    line = line.strip(" \t\"'«»“”`*_#").rstrip(" .*_#").strip()
+    if len(line) > 60:
+        line = line[:57].rstrip() + "..."
+    return line
+
+
+@app.post("/api/conversations/{conv_id}/auto-title")
+async def api_auto_title_conversation(conv_id: str, payload: AutoTitlePayload) -> dict[str, Any]:
+    conv = next((c for c in storage.get_conversations() if c["id"] == conv_id), None)
+    if not conv:
+        raise HTTPException(status_code=404, detail="Discussion introuvable.")
+    first_user = next((m for m in conv.get("messages") or [] if m.get("role") == "user"), None)
+    if first_user is None:
+        raise HTTPException(status_code=400, detail="Cette discussion n'a pas encore de message à titrer.")
+    current_title = str(conv.get("title") or "")
+    first_text = str(first_user.get("content") or "").strip()
+    if not _is_auto_title(current_title, first_text):
+        return {"title": current_title, "changed": False}
+
+    config = storage.get_config()
+    models = storage.get_models()
+    target_model_id = payload.model_id or config.get("active_model_id")
+    model_cfg = next((m for m in models if m["id"] == target_model_id), None)
+    if not model_cfg:
+        raise HTTPException(status_code=404, detail="Modèle sélectionné introuvable.")
+    if model_cfg.get("provider") == "mock":
+        return {"title": current_title, "changed": False}
+
+    title_messages = [
+        {
+            "role": "system",
+            "content": (
+                "Tu génères le titre d'une discussion à partir du premier message de l'utilisateur. "
+                "Réponds uniquement par le titre : 2 à 6 mots, dans la langue du message, "
+                "sans guillemets, sans point final et sans préfixe."
+            ),
+        },
+        {"role": "user", "content": first_text[:2000]},
+    ]
+    try:
+        raw = await chat_with_model(model_cfg, title_messages, temperature=0.2)
+    except ProviderError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    new_title = _clean_generated_title(raw)
+
+    conversations = storage.get_conversations()
+    conv = next((c for c in conversations if c["id"] == conv_id), None)
+    if not conv:
+        raise HTTPException(status_code=404, detail="Discussion introuvable.")
+    if not new_title or not _is_auto_title(str(conv.get("title") or ""), first_text):
+        return {"title": conv.get("title", ""), "changed": False}
+    conv["title"] = new_title
+    storage.save_conversations(conversations)
+    return {"title": new_title, "changed": True}
 
 
 @app.delete("/api/conversations/{conv_id}")
