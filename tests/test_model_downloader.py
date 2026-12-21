@@ -1,5 +1,6 @@
 import asyncio
 import ipaddress
+import itertools
 import socket
 from pathlib import Path
 
@@ -516,3 +517,43 @@ def test_discard_incomplete_download_removes_part_and_record(isolated_storage):
     assert (root / ".actif.gguf.part").exists()
     with pytest.raises(model_downloader.DownloadError):
         manager.discard_incomplete_download("..")
+
+
+class _ChunkStream(httpx.AsyncByteStream):
+    def __init__(self, chunks):
+        self.chunks = chunks
+
+    async def __aiter__(self):
+        for chunk in self.chunks:
+            yield chunk
+            await asyncio.sleep(0)
+
+
+def test_download_reports_speed_and_eta(isolated_storage, monkeypatch):
+    monkeypatch.setattr(model_downloader, "CHUNK_SIZE", 64)
+    ticks = itertools.count()
+    monkeypatch.setattr(model_downloader, "_monotonic", lambda: float(next(ticks)))
+    payload = b"G" * 320
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=payload, headers={"content-length": str(len(payload))})
+
+    job = _run_download(handler)
+    assert job["status"] == "completed" and job["progress"] == 100
+    assert job["speed_bps"] == pytest.approx(64.0)
+    assert job["eta_seconds"] == 0
+
+
+def test_download_speed_without_total_has_no_eta(isolated_storage, monkeypatch):
+    monkeypatch.setattr(model_downloader, "CHUNK_SIZE", 64)
+    ticks = itertools.count()
+    monkeypatch.setattr(model_downloader, "_monotonic", lambda: float(next(ticks)))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=_ChunkStream([b"a" * 64, b"b" * 64, b"c" * 64]))
+
+    job = _run_download(handler)
+    assert job["status"] == "completed"
+    assert job["total_bytes"] is None
+    assert job["speed_bps"] == pytest.approx(64.0)
+    assert job["eta_seconds"] is None

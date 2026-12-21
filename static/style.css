@@ -1071,7 +1071,7 @@ body {
   color: var(--text);
 }
 
-#ollama-assist {
+#model-detect-assist {
   display: flex;
   flex-direction: column;
   gap: 6px;

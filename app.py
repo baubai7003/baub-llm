@@ -46,6 +46,7 @@ from providers import (
     get_context_limit,
     is_gguf_loaded,
     list_ollama_models,
+    list_openai_models,
     refresh_context_limit,
     test_connection,
 )
@@ -414,6 +415,13 @@ class ModelPayload(BaseModel):
     description: str = ""
 
 
+class ModelDetectPayload(BaseModel):
+    id: str | None = None
+    provider: Literal["ollama", "openai_compatible", "local_gguf", "mock"] = "ollama"
+    base_url: str = ""
+    api_key: str = ""
+
+
 class ModelDownloadPayload(BaseModel):
     url: str
     filename: str = ""
@@ -759,6 +767,46 @@ async def api_ollama_models(base_url: str = "") -> dict[str, Any]:
     else:
         message = "Aucun modèle installé dans Ollama (ex: ollama pull llama3.2)."
     return {"ok": True, "models": models, "message": message}
+
+
+@app.post("/api/models/detect")
+async def api_detect_models(payload: ModelDetectPayload) -> dict[str, Any]:
+    data = payload.model_dump()
+    if not data.get("api_key") and payload.id:
+        existing = next((m for m in storage.get_models() if m["id"] == payload.id), None)
+        if existing:
+            data["api_key"] = existing.get("api_key", "")
+    provider = data["provider"]
+    try:
+        if provider == "ollama":
+            models = await list_ollama_models(data.get("base_url") or "")
+        elif provider == "openai_compatible":
+            models = await list_openai_models(data.get("base_url") or "", data.get("api_key") or "")
+        elif provider == "mock":
+            models = [
+                {
+                    "name": "demo-assistant",
+                    "size_bytes": None,
+                    "parameter_size": "",
+                    "quantization": "",
+                    "owner": "Mode Démo",
+                }
+            ]
+        else:
+            raise ValueError(
+                "Détection indisponible pour un fichier GGUF local : choisissez directement un fichier dans « Modèles locaux »."
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ProviderError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    if models:
+        message = f"{len(models)} modèle(s) détecté(s)."
+    elif provider == "ollama":
+        message = "Aucun modèle installé dans Ollama (ex: ollama pull llama3.2)."
+    else:
+        message = "Aucun modèle listé par le serveur (vérifiez l'URL, la clé API et que le serveur est lancé)."
+    return {"ok": True, "provider": provider, "models": models, "message": message}
 
 
 @app.get("/api/models/search-hf")

@@ -444,3 +444,57 @@ def test_list_ollama_models_unreachable_server(monkeypatch):
         asyncio.run(providers.list_ollama_models("http://localhost:11434"))
     result = asyncio.run(providers.test_connection({"provider": "ollama", "base_url": "http://localhost:11434"}))
     assert result["ok"] is False and "Impossible de joindre Ollama" in result["message"]
+
+
+def test_list_openai_models_builds_url_auth_and_metadata(monkeypatch):
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers.get("authorization")
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"id": "local-model", "owned_by": "lmstudio"},
+                    {"id": "qwen2.5-7b-instruct", "owner": "vllm"},
+                    {"owned_by": "sans-id"},
+                    "pas un objet",
+                ]
+            },
+        )
+
+    _patch_providers_httpx(monkeypatch, handler)
+    models = asyncio.run(providers.list_openai_models("http://localhost:1234", "sk-test"))
+    assert seen["url"] == "http://localhost:1234/v1/models"
+    assert seen["auth"] == "Bearer sk-test"
+    assert [m["name"] for m in models] == ["local-model", "qwen2.5-7b-instruct"]
+    assert models[0]["owner"] == "lmstudio" and models[1]["owner"] == "vllm"
+    assert models[0]["size_bytes"] is None and models[0]["parameter_size"] == ""
+
+    models = asyncio.run(providers.list_openai_models("http://localhost:8000/v1/", "  "))
+    assert seen["url"] == "http://localhost:8000/v1/models"
+    assert seen["auth"] is None
+    assert [m["name"] for m in models] == ["local-model", "qwen2.5-7b-instruct"]
+
+
+def test_list_openai_models_limits_and_reports_errors(monkeypatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/models") and request.url.host == "gros.test":
+            return httpx.Response(200, json={"data": [{"id": f"m{i}"} for i in range(205)]})
+        if request.url.host == "refus.test":
+            return httpx.Response(401, json={"error": {"message": "invalid api key"}})
+        raise httpx.ConnectError("refused", request=request)
+
+    _patch_providers_httpx(monkeypatch, handler)
+    models = asyncio.run(providers.list_openai_models("http://gros.test:8000"))
+    assert len(models) == 200 and models[0]["name"] == "m0"
+
+    with pytest.raises(providers.ProviderError, match="HTTP 401"):
+        asyncio.run(providers.list_openai_models("http://refus.test:8000"))
+    with pytest.raises(providers.ProviderError, match="Impossible de joindre le serveur"):
+        asyncio.run(providers.list_openai_models("http://injoignable.test:8000"))
+    with pytest.raises(ValueError, match="vide"):
+        asyncio.run(providers.list_openai_models(""))
+    with pytest.raises(ValueError, match="invalide"):
+        asyncio.run(providers.list_openai_models("ftp://serveur"))

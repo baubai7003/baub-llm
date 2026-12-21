@@ -8,6 +8,7 @@ import ipaddress
 import os
 import re
 import socket
+import time
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -31,6 +32,10 @@ ALLOWED_INITIAL_HOSTS = {
 
 MODEL_FILE_EXTENSIONS = (".gguf", ".safetensors", ".bin", ".onnx", ".pt", ".pth", ".zip", ".tar.gz")
 CHUNK_SIZE = 256 * 1024
+
+
+def _monotonic() -> float:
+    return time.monotonic()
 
 
 class DownloadError(Exception):
@@ -395,6 +400,7 @@ class ModelDownloadManager:
     def __init__(self) -> None:
         self.jobs: dict[str, dict[str, Any]] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._progress: dict[str, dict[str, float]] = {}
 
     def list_jobs(self) -> list[dict[str, Any]]:
         return list(reversed(list(self.jobs.values())))
@@ -424,6 +430,8 @@ class ModelDownloadManager:
             "total_bytes": None,
             "progress": 0,
             "resumed_from_bytes": 0,
+            "speed_bps": 0.0,
+            "eta_seconds": None,
             "error": None,
             "auto_register": auto_register,
             "created_at": datetime.now().isoformat(timespec="seconds"),
@@ -530,6 +538,25 @@ class ModelDownloadManager:
         if changed or len(kept) != len(records):
             _save_download_records(kept)
 
+    def _update_rate(self, job: dict[str, Any], downloaded: int) -> None:
+        state = self._progress.get(job["id"])
+        if state is None:
+            return
+        now = _monotonic()
+        elapsed = now - state["last_time"]
+        if elapsed < 0.5:
+            return
+        delta = downloaded - state["last_bytes"]
+        if delta > 0:
+            instant = delta / elapsed
+            state["speed_bps"] = instant if state["speed_bps"] <= 0 else state["speed_bps"] * 0.7 + instant * 0.3
+        state["last_time"] = now
+        state["last_bytes"] = downloaded
+        speed = state["speed_bps"]
+        job["speed_bps"] = round(speed, 1)
+        total = job.get("total_bytes")
+        job["eta_seconds"] = max(0, int((total - downloaded) / speed)) if total and speed > 0 else None
+
     async def _download_to_part(self, client: httpx.AsyncClient, job: dict[str, Any], part_path: Path) -> None:
         for _attempt in range(2):
             existing = part_path.stat().st_size if part_path.is_file() else 0
@@ -576,6 +603,13 @@ class ModelDownloadManager:
                         job["progress"] = min(99, int(downloaded * 100 / total_bytes))
                         with contextlib.suppress(OSError):
                             _update_record(job["filename"], total_bytes=total_bytes)
+                    self._progress[job["id"]] = {
+                        "last_time": _monotonic(),
+                        "last_bytes": downloaded,
+                        "speed_bps": 0.0,
+                    }
+                    job["speed_bps"] = 0.0
+                    job["eta_seconds"] = None
                     with part_path.open("ab" if append else "wb") as out_file:
                         async for chunk in resp.aiter_bytes(chunk_size=CHUNK_SIZE):
                             if not chunk:
@@ -585,6 +619,7 @@ class ModelDownloadManager:
                             job["downloaded_bytes"] = downloaded
                             if job["total_bytes"]:
                                 job["progress"] = min(99, int(downloaded * 100 / job["total_bytes"]))
+                            self._update_rate(job, downloaded)
             if not restart:
                 return
 
@@ -628,6 +663,7 @@ class ModelDownloadManager:
                     _remove_record(job["filename"])
         finally:
             self._tasks.pop(job_id, None)
+            self._progress.pop(job_id, None)
 
 
 download_manager = ModelDownloadManager()

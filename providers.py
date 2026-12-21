@@ -949,6 +949,40 @@ async def list_ollama_models(base_url: str = "") -> list[dict[str, Any]]:
     return models
 
 
+async def list_openai_models(base_url: str, api_key: str = "") -> list[dict[str, Any]]:
+    """List models exposed by an OpenAI-compatible server (GET /models)."""
+    try:
+        base = _normalize_openai_base(base_url)
+    except ProviderError as exc:
+        raise ValueError(str(exc)) from exc
+    headers = {}
+    key = (api_key or "").strip()
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    try:
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+            resp = await client.get(f"{base}/models", headers=headers)
+    except httpx.HTTPError as exc:
+        raise ProviderError(f"Impossible de joindre le serveur : {base}") from exc
+    if resp.status_code >= 400:
+        raise ProviderError(f"Le serveur a répondu HTTP {resp.status_code} sur {base}.")
+    data = _safe_json(resp, "serveur OpenAI-compatible").get("data", [])
+    models: list[dict[str, Any]] = []
+    for item in data if isinstance(data, list) else []:
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        models.append(
+            {
+                "name": str(item["id"]),
+                "size_bytes": None,
+                "parameter_size": "",
+                "quantization": "",
+                "owner": str(item.get("owned_by") or item.get("owner") or ""),
+            }
+        )
+    return models[:200]
+
+
 async def test_connection(model_cfg: dict[str, Any]) -> dict[str, Any]:
     """Verify connectivity to a configured provider and optionally return available models."""
     provider = model_cfg.get("provider", "mock")

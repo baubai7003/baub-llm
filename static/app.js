@@ -797,42 +797,56 @@ function fillModelForm(m = {}) {
     keyHint.classList.add("hidden");
     clearRow.classList.add("hidden");
   }
-  updateOllamaAssist();
-  document.getElementById("ollama-models-list").classList.add("hidden");
-  document.getElementById("ollama-models-list").innerHTML = "";
+  updateModelDetectAssist();
+  clearDetectedModels();
 }
 
-function updateOllamaAssist() {
-  const provider = document.getElementById("m-provider").value;
-  document.getElementById("ollama-assist").classList.toggle("hidden", provider !== "ollama");
-}
-
-function renderOllamaModels(models) {
-  const listEl = document.getElementById("ollama-models-list");
+function clearDetectedModels() {
+  const listEl = document.getElementById("detected-models-list");
+  listEl.classList.add("hidden", "error");
+  listEl.classList.remove("status-box");
   listEl.innerHTML = "";
-  listEl.classList.remove("hidden", "error");
+}
+
+function updateModelDetectAssist() {
+  const provider = document.getElementById("m-provider").value;
+  const supported = provider === "ollama" || provider === "openai_compatible";
+  document.getElementById("model-detect-assist").classList.toggle("hidden", !supported);
+}
+
+function renderDetectedModels(models, provider) {
+  const listEl = document.getElementById("detected-models-list");
+  listEl.innerHTML = "";
+  listEl.classList.remove("hidden", "error", "status-box");
   if (!models || models.length === 0) {
-    showStatus(listEl, "Aucun modèle trouvé dans Ollama. Installez-en un avec : ollama pull llama3.2", true);
+    const emptyTxt =
+      provider === "ollama"
+        ? "Aucun modèle trouvé dans Ollama. Installez-en un avec : ollama pull llama3.2"
+        : "Aucun modèle listé par le serveur (vérifiez l'URL, la clé API et que le serveur est lancé).";
+    showStatus(listEl, emptyTxt, true);
     listEl.classList.add("status-box");
     return;
   }
-  listEl.classList.remove("status-box");
   const hint = document.createElement("div");
   hint.className = "field-hint";
-  hint.textContent = `${models.length} modèle(s) Ollama détecté(s) — cliquez sur un modèle pour renseigner son nom :`;
+  hint.textContent = `${models.length} modèle(s) détecté(s) — cliquez sur un modèle pour renseigner son nom :`;
   listEl.appendChild(hint);
   models.forEach((m) => {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "item-box ollama-model-btn";
-    const meta = [m.parameter_size, m.quantization, m.size_bytes ? formatBytes(m.size_bytes) : ""]
-      .filter(Boolean)
-      .join(" • ");
+    const metaParts =
+      provider === "ollama"
+        ? [m.parameter_size, m.quantization, m.size_bytes ? formatBytes(m.size_bytes) : ""]
+        : [m.owner || ""];
+    const meta = metaParts.filter(Boolean).join(" • ");
     btn.textContent = meta ? `${m.name} (${meta})` : m.name;
     btn.onclick = () => {
       document.getElementById("m-model-name").value = m.name;
       const nameInput = document.getElementById("m-name");
-      if (!nameInput.value.trim()) nameInput.value = `Ollama ${m.name}`;
+      if (!nameInput.value.trim()) {
+        nameInput.value = provider === "ollama" ? `Ollama ${m.name}` : m.name;
+      }
       listEl.querySelectorAll(".ollama-model-btn").forEach((b) => b.classList.remove("selected"));
       btn.classList.add("selected");
       showToast(`Modèle sélectionné : ${m.name}`);
@@ -853,6 +867,13 @@ function formatBytes(bytes) {
     u++;
   }
   return `${val.toFixed(1)} ${units[u]}`;
+}
+
+function formatDuration(seconds) {
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min ${s % 60} s`;
+  return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
 }
 
 /* --- Compatibility check (before downloading a model) --- */
@@ -1085,9 +1106,14 @@ function renderDownloadsSection() {
       const downloadedTxt = formatBytes(j.downloaded_bytes || 0);
       const totalTxt = j.total_bytes ? ` / ${formatBytes(j.total_bytes)}` : "";
       const resumedTxt = j.resumed_from_bytes > 0 ? `reprise depuis ${formatBytes(j.resumed_from_bytes)} • ` : "";
+      const speedTxt = j.status === "downloading" && j.speed_bps > 0 ? ` • ${formatBytes(j.speed_bps)}/s` : "";
+      const etaTxt =
+        j.status === "downloading" && j.speed_bps > 0 && j.eta_seconds !== null && j.eta_seconds !== undefined
+          ? ` • reste ${formatDuration(j.eta_seconds)}`
+          : "";
       sub.textContent = j.error
         ? `Erreur : ${j.error}`
-        : `${j.source} • ${resumedTxt}${downloadedTxt}${totalTxt} (${j.progress || 0}%)`;
+        : `${j.source} • ${resumedTxt}${downloadedTxt}${totalTxt} (${j.progress || 0}%)${speedTxt}${etaTxt}`;
       if (j.error && j.status === "error") sub.style.color = "var(--danger)";
 
       box.append(top, sub);
@@ -2131,20 +2157,29 @@ document.getElementById("test-model-btn").addEventListener("click", async () => 
   }
 });
 
-document.getElementById("m-provider").addEventListener("change", updateOllamaAssist);
+document.getElementById("m-provider").addEventListener("change", () => {
+  updateModelDetectAssist();
+  clearDetectedModels();
+});
 
-document.getElementById("detect-ollama-btn").addEventListener("click", async () => {
-  const listEl = document.getElementById("ollama-models-list");
-  const btn = document.getElementById("detect-ollama-btn");
-  const baseUrl = document.getElementById("m-url").value.trim();
+document.getElementById("detect-models-btn").addEventListener("click", async () => {
+  const listEl = document.getElementById("detected-models-list");
+  const btn = document.getElementById("detect-models-btn");
+  const provider = document.getElementById("m-provider").value;
+  const payload = {
+    id: document.getElementById("m-id").value || null,
+    provider,
+    base_url: document.getElementById("m-url").value.trim(),
+    api_key: document.getElementById("m-api-key").value,
+  };
   listEl.innerHTML = "";
   listEl.classList.remove("hidden", "error");
   listEl.classList.add("status-box");
-  showStatus(listEl, "Recherche des modèles Ollama en cours...");
+  showStatus(listEl, "Recherche des modèles en cours...");
   btn.disabled = true;
   try {
-    const res = await api(`/api/ollama/models?base_url=${encodeURIComponent(baseUrl)}`);
-    renderOllamaModels(res.models);
+    const res = await api("/api/models/detect", { method: "POST", body: JSON.stringify(payload) });
+    renderDetectedModels(res.models, res.provider);
   } catch (err) {
     listEl.innerHTML = "";
     showStatus(listEl, err.message, true);
@@ -2405,5 +2440,5 @@ async function init() {
   }
 }
 
-updateOllamaAssist();
+updateModelDetectAssist();
 init();

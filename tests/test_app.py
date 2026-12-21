@@ -394,3 +394,84 @@ def test_startup_keeps_resumable_parts_and_api_lists_incomplete(isolated_storage
         assert not (root / ".garde.gguf.part").exists()
         assert c.delete("/api/models/incomplete-downloads/garde.gguf").status_code == 404
         assert c.delete("/api/models/incomplete-downloads/%2Ecache.gguf").status_code == 400
+
+
+def test_detect_models_endpoint_providers(client, monkeypatch):
+    import app as app_module
+
+    calls = {}
+
+    async def fake_ollama(base_url=""):
+        calls["ollama"] = base_url
+        return [{"name": "llama3.2:latest", "size_bytes": 1, "parameter_size": "3.2B", "quantization": "Q4_K_M"}]
+
+    async def fake_openai(base_url, api_key=""):
+        calls["openai"] = (base_url, api_key)
+        return [{"name": "qwen2.5-7b-instruct", "size_bytes": None, "parameter_size": "", "quantization": "", "owner": "vllm"}]
+
+    monkeypatch.setattr(app_module, "list_ollama_models", fake_ollama)
+    monkeypatch.setattr(app_module, "list_openai_models", fake_openai)
+
+    r = client.post("/api/models/detect", json={"provider": "ollama", "base_url": "http://localhost:11434"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["provider"] == "ollama" and body["models"][0]["name"] == "llama3.2:latest"
+    assert "1 modèle" in body["message"] and calls["ollama"] == "http://localhost:11434"
+
+    saved = client.post(
+        "/api/models",
+        json={
+            "name": "LM Studio",
+            "provider": "openai_compatible",
+            "location": "local",
+            "base_url": "http://localhost:1234",
+            "model_name": "qwen2.5-7b-instruct",
+            "api_key": "sk-local-secret",
+        },
+    ).json()["model"]
+    r = client.post(
+        "/api/models/detect",
+        json={"id": saved["id"], "provider": "openai_compatible", "base_url": "http://localhost:1234", "api_key": ""},
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["provider"] == "openai_compatible" and body["models"][0]["owner"] == "vllm"
+    assert calls["openai"] == ("http://localhost:1234", "sk-local-secret")
+
+    r = client.post(
+        "/api/models/detect",
+        json={"provider": "openai_compatible", "base_url": "http://localhost:1234", "api_key": "sk-new-key"},
+    )
+    assert calls["openai"] == ("http://localhost:1234", "sk-new-key")
+
+    r = client.post("/api/models/detect", json={"provider": "mock"})
+    assert r.status_code == 200 and r.json()["models"][0]["name"] == "demo-assistant"
+
+
+def test_detect_models_endpoint_errors_and_empty(client, monkeypatch):
+    import app as app_module
+
+    async def fake_empty(base_url, api_key=""):
+        return []
+
+    monkeypatch.setattr(app_module, "list_openai_models", fake_empty)
+    r = client.post("/api/models/detect", json={"provider": "openai_compatible", "base_url": "http://localhost:1234"})
+    assert r.status_code == 200 and r.json()["models"] == []
+    assert "Aucun modèle listé" in r.json()["message"]
+
+    r = client.post("/api/models/detect", json={"provider": "local_gguf", "base_url": "x"})
+    assert r.status_code == 400 and "GGUF" in r.json()["detail"]
+
+    async def fake_invalid(base_url, api_key=""):
+        raise ValueError("URL du serveur invalide : ftp://x")
+
+    monkeypatch.setattr(app_module, "list_openai_models", fake_invalid)
+    r = client.post("/api/models/detect", json={"provider": "openai_compatible", "base_url": "ftp://x"})
+    assert r.status_code == 400
+
+    async def fake_down(base_url, api_key=""):
+        raise app_module.ProviderError("Le serveur a répondu HTTP 401 sur http://refus.test/v1.")
+
+    monkeypatch.setattr(app_module, "list_openai_models", fake_down)
+    r = client.post("/api/models/detect", json={"provider": "openai_compatible", "base_url": "http://refus.test"})
+    assert r.status_code == 502 and "HTTP 401" in r.json()["detail"]
