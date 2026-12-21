@@ -99,7 +99,7 @@ async def lifespan(_app: FastAPI):
     await close_http_client()
 
 
-app = FastAPI(title="Baub LLM", version="1.6.0", lifespan=lifespan)
+app = FastAPI(title="Baub LLM", version="1.6.1", lifespan=lifespan)
 
 
 def _hostname(value: str) -> str:
