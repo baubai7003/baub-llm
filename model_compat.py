@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib.metadata
 import importlib.util
 import os
@@ -9,6 +10,7 @@ import platform
 import re
 import shutil
 import struct
+import threading
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -595,6 +597,45 @@ async def check_gguf_path(path: Path, filename: str | None = None) -> dict[str, 
             gguf = await inspect_gguf_file(path)
             if size_bytes is None:
                 size_bytes = gguf.get("size_bytes")
+        except (GgufError, OSError) as exc:
+            gguf_error = str(exc) or exc.__class__.__name__
+    return assess_gguf(filename=name, size_bytes=size_bytes, gguf=gguf, gguf_error=gguf_error, system=system)
+
+
+_GGUF_HEADER_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+_GGUF_HEADER_LOCK = threading.Lock()
+
+
+def _inspect_gguf_header_cached(path: Path) -> dict[str, Any]:
+    stat = path.stat()
+    key = (str(path.resolve()), stat.st_mtime_ns, stat.st_size)
+    with _GGUF_HEADER_LOCK:
+        cached = _GGUF_HEADER_CACHE.get(key)
+    if cached is not None:
+        return cached
+    info = asyncio.run(inspect_gguf_file(path))
+    with _GGUF_HEADER_LOCK:
+        if len(_GGUF_HEADER_CACHE) >= 32:
+            _GGUF_HEADER_CACHE.clear()
+        _GGUF_HEADER_CACHE[key] = info
+    return info
+
+
+def check_local_file_sync(
+    path: Path, filename: str | None = None, system: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Full check of a local GGUF file for sync routes (header cached by path, mtime and size)."""
+    name = filename or path.name
+    system = system if system is not None else get_system_info()
+    try:
+        size_bytes: int | None = path.stat().st_size
+    except OSError:
+        size_bytes = None
+    gguf: dict[str, Any] | None = None
+    gguf_error: str | None = None
+    if name.lower().endswith(".gguf"):
+        try:
+            gguf = _inspect_gguf_header_cached(path)
         except (GgufError, OSError) as exc:
             gguf_error = str(exc) or exc.__class__.__name__
     return assess_gguf(filename=name, size_bytes=size_bytes, gguf=gguf, gguf_error=gguf_error, system=system)

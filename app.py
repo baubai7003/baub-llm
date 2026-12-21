@@ -26,6 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 import attachments
+import backup
 import memory_store
 import model_compat
 import storage
@@ -159,16 +160,19 @@ def _model_uses_file(model: dict[str, Any], target: Path) -> bool:
 
 
 def _local_model_files_info() -> list[dict[str, Any]]:
-    """Local model files for the manager: quick compatibility + configured/in-memory state."""
+    """Local model files for the manager: deep GGUF compatibility + configured/in-memory state."""
     files = list_local_model_files()
     system = model_compat.get_system_info()
     models = storage.get_models()
     root = storage.MODELS_LOCAL_DIR.resolve()
     for item in files:
         target = (root / item["filename"]).resolve()
-        item["quick_compat"] = model_compat.assess_compatibility(
-            filename=item["filename"], size_bytes=item.get("size_bytes"), system=system
-        )
+        report = model_compat.check_local_file_sync(target, filename=item["filename"], system=system)
+        item["compat"] = {
+            "level": report["level"],
+            "summary": (report.get("model") or {}).get("summary", ""),
+            "issues": [c["text"] for c in report.get("checks", []) if c.get("level") in ("bad", "warn")],
+        }
         item["configured_model"] = next(
             ({"id": m.get("id"), "name": m.get("name")} for m in models if _model_uses_file(m, target)),
             None,
@@ -827,6 +831,35 @@ def api_delete_local_model_file(filename: str) -> dict[str, Any]:
     if not deleted:
         raise HTTPException(status_code=404, detail="Fichier introuvable.")
     return {"local_files": _local_model_files_info()}
+
+
+@app.post("/api/backup/export")
+def api_backup_export() -> dict[str, Any]:
+    try:
+        return backup.export_backup()
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Impossible de créer la sauvegarde : {exc}") from exc
+
+
+@app.get("/api/backup/download/{filename}")
+def api_backup_download(filename: str) -> FileResponse:
+    path = backup.backup_file_path(filename)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Sauvegarde introuvable.")
+    return FileResponse(path, media_type="application/zip", filename=filename)
+
+
+@app.post("/api/backup/restore")
+async def api_backup_restore(request: Request) -> dict[str, Any]:
+    raw = await request.body()
+    try:
+        result = backup.restore_backup(raw)
+    except backup.BackupError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Restauration impossible : {exc}") from exc
+    result["plugins"] = plugin_manager.reload()
+    return result
 
 
 @app.post("/api/config")

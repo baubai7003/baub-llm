@@ -338,6 +338,24 @@
           </div>
 
           <div class="card">
+            <h3>Sauvegarde &amp; restauration</h3>
+            <p class="hint">
+              Exporte vos réglages, modèles configurés, discussions, pièces jointes, mémoire, profils, tâches et
+              statistiques dans un fichier <code>.zip</code> (enregistré dans <code>data/sauvegardes/</code>).
+              Les clés API chiffrées ne sont lisibles que sur ce PC et ce compte Windows. La restauration remplace
+              les données actuelles ; une sauvegarde de sécurité est créée automatiquement avant.
+            </p>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+              <button type="button" id="backup-export-btn" class="btn-small">💾 Exporter la sauvegarde</button>
+            </div>
+            <div style="margin-top: 12px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+              <input type="file" id="backup-restore-file" accept=".zip,application/zip" />
+              <button type="button" id="backup-restore-btn" class="btn-small btn-danger">Restaurer</button>
+            </div>
+            <div id="backup-status" class="status-box hidden" style="margin-top: 8px;"></div>
+          </div>
+
+          <div class="card">
             <h3>Tâches rapides (1-clic dans le chat)</h3>
             <div id="tasks-manage-list" class="list-stack"></div>
             <hr />

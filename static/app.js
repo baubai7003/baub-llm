@@ -1006,13 +1006,15 @@ function renderDownloadsSection() {
       top.append(title, sizeSpan);
       box.appendChild(top);
 
-      if (f.is_gguf && (f.quick_compat || f.configured_model || f.in_use)) {
+      if (f.is_gguf && (f.compat || f.configured_model || f.in_use)) {
         const compatLine = document.createElement("div");
         compatLine.className = "compat-line";
-        if (f.quick_compat) {
+        if (f.compat) {
           const badge = document.createElement("span");
-          badge.className = `compat-badge ${f.quick_compat.level}`;
-          badge.textContent = COMPAT_QUICK_LABELS[f.quick_compat.level] || COMPAT_QUICK_LABELS.info;
+          badge.className = `compat-badge ${f.compat.level}`;
+          badge.textContent = `${COMPAT_ICONS[f.compat.level] || "ℹ️"} ${COMPAT_LABELS[f.compat.level] || "Résultat"}`;
+          const details = [f.compat.summary, ...(f.compat.issues || [])].filter(Boolean);
+          if (details.length) badge.title = details.join("\n");
           compatLine.appendChild(badge);
         }
         if (f.configured_model) {
@@ -2134,6 +2136,76 @@ document.getElementById("task-form").addEventListener("submit", async (e) => {
     renderSettingsView();
   } catch (err) {
     showToast(err.message, true);
+  }
+});
+
+/* --- Backup / restore --- */
+let restoreConfirmTimer = 0;
+
+document.getElementById("backup-export-btn").addEventListener("click", async () => {
+  const statusEl = document.getElementById("backup-status");
+  showStatus(statusEl, "Création de la sauvegarde...");
+  try {
+    const res = await api("/api/backup/export", { method: "POST" });
+    showStatus(statusEl, `Sauvegarde créée : ${res.path} (${formatBytes(res.size_bytes)}). `);
+    const link = document.createElement("a");
+    link.href = `/api/backup/download/${encodeURIComponent(res.filename)}`;
+    link.download = res.filename;
+    link.textContent = "Télécharger le fichier";
+    statusEl.appendChild(link);
+  } catch (err) {
+    showStatus(statusEl, err.message, true);
+  }
+});
+
+document.getElementById("backup-restore-btn").addEventListener("click", async () => {
+  const statusEl = document.getElementById("backup-status");
+  const restoreBtn = document.getElementById("backup-restore-btn");
+  const fileInput = document.getElementById("backup-restore-file");
+  const file = fileInput.files && fileInput.files[0];
+  if (!file) {
+    showStatus(statusEl, "Choisissez d'abord un fichier de sauvegarde (.zip).", true);
+    return;
+  }
+  if (!restoreConfirmTimer) {
+    restoreBtn.textContent = "Confirmer la restauration";
+    restoreConfirmTimer = setTimeout(() => {
+      restoreConfirmTimer = 0;
+      restoreBtn.textContent = "Restaurer";
+    }, 5000);
+    showStatus(
+      statusEl,
+      `La restauration de « ${file.name} » remplacera les données actuelles (une sauvegarde de sécurité sera créée). Cliquez à nouveau pour confirmer.`
+    );
+    return;
+  }
+  clearTimeout(restoreConfirmTimer);
+  restoreConfirmTimer = 0;
+  restoreBtn.textContent = "Restaurer";
+  showStatus(statusEl, "Restauration en cours...");
+  try {
+    const res = await fetch("/api/backup/restore", {
+      method: "POST",
+      headers: { "Content-Type": "application/zip" },
+      body: file,
+    });
+    let data = {};
+    try {
+      data = await res.json();
+    } catch {
+      data = {};
+    }
+    if (!res.ok) throw new Error(data.detail || `Erreur serveur (${res.status})`);
+    fileInput.value = "";
+    await init();
+    const attachmentsTxt = data.attachments ? ` et ${data.attachments} pièce(s) jointe(s)` : "";
+    showStatus(
+      statusEl,
+      `Sauvegarde restaurée : ${data.restored_files.join(", ")}${attachmentsTxt}. Copie de sécurité de l'ancien état : ${data.safety_backup}.`
+    );
+    showToast("Sauvegarde restaurée.");
+  } catch (err) {
+    showStatus(statusEl, err.message, true);
   }
 });
 

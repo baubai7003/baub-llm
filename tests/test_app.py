@@ -196,14 +196,21 @@ def test_inspect_endpoint_adds_system_and_quick_compat(client, monkeypatch):
 
 
 def test_local_files_manager_enriches_and_deletes(client, isolated_storage, monkeypatch):
-    from test_model_compat import _system
+    from test_model_compat import _system, make_gguf
 
     import app as app_module
     import storage
 
     root = isolated_storage / "models_locaux"
     root.mkdir(parents=True, exist_ok=True)
-    (root / "modele.gguf").write_bytes(b"0" * 16)
+    (root / "modele.gguf").write_bytes(make_gguf(arch="llama"))
+    mtp = make_gguf(
+        arch="qwen4exp",
+        tensor_types=(30, 0),
+        names=("blk.40.nextn.hc_head_up.weight", "output.weight"),
+        block_count=41,
+    )
+    (root / "mtp-modele.gguf").write_bytes(mtp)
     models = storage.get_models()
     models.append(
         {
@@ -220,17 +227,25 @@ def test_local_files_manager_enriches_and_deletes(client, isolated_storage, monk
     storage.save_models(models)
     monkeypatch.setattr(app_module.model_compat, "get_system_info", lambda: _system())
 
-    entry = client.get("/api/models/downloads").json()["local_files"][0]
-    assert entry["filename"] == "modele.gguf"
-    assert entry["quick_compat"]["level"] == "ok"
+    files = {f["filename"]: f for f in client.get("/api/models/downloads").json()["local_files"]}
+    entry = files["modele.gguf"]
+    assert entry["compat"]["level"] == "ok"
+    assert "architecture llama" in entry["compat"]["summary"]
+    assert entry["compat"]["issues"] == []
     assert entry["configured_model"] == {"id": "local_gguf-test", "name": "Modele local"}
     assert entry["in_use"] is False
 
-    state_entry = client.get("/api/state").json()["local_files"][0]
+    mtp_entry = files["mtp-modele.gguf"]
+    assert mtp_entry["compat"]["level"] == "bad"
+    assert any("Fichier incomplet" in issue for issue in mtp_entry["compat"]["issues"])
+    assert mtp_entry["configured_model"] is None
+
+    state_entry = next(f for f in client.get("/api/state").json()["local_files"] if f["filename"] == "modele.gguf")
     assert state_entry["configured_model"]["name"] == "Modele local"
 
     deleted = client.delete("/api/models/local-files/modele.gguf")
-    assert deleted.status_code == 200 and deleted.json()["local_files"] == []
+    assert deleted.status_code == 200
+    assert [f["filename"] for f in deleted.json()["local_files"]] == ["mtp-modele.gguf"]
     assert not (root / "modele.gguf").exists()
 
 
@@ -250,3 +265,29 @@ def test_delete_locked_local_file_returns_explicit_error(client, isolated_storag
     r = client.delete("/api/models/local-files/charge.gguf")
     assert r.status_code == 400 and "chargé en mémoire" in r.json()["detail"]
     assert (root / "charge.gguf").exists()
+
+
+def test_backup_export_download_and_restore_endpoints(client):
+    client.post("/api/chat", json={"message": "bonjour sauvegarde", "use_agent": False})
+    exported = client.post("/api/backup/export")
+    assert exported.status_code == 200
+    info = exported.json()
+    assert info["filename"].startswith("sauvegarde_baub_") and info["filename"].endswith(".zip")
+
+    download = client.get(f"/api/backup/download/{info['filename']}")
+    assert download.status_code == 200 and download.content[:2] == b"PK"
+    assert client.get("/api/backup/download/inexistant.zip").status_code == 404
+
+    client.post("/api/chat", json={"message": "message apres sauvegarde", "use_agent": False})
+    restored = client.post(
+        "/api/backup/restore", content=download.content, headers={"Content-Type": "application/zip"}
+    )
+    assert restored.status_code == 200
+    body = restored.json()
+    assert "conversations.json" in body["restored_files"]
+    assert body["safety_backup"].endswith(".zip")
+    conv = client.get("/api/state").json()["conversations"][0]
+    assert "bonjour sauvegarde" in str(conv) and "message apres sauvegarde" not in str(conv)
+
+    bad = client.post("/api/backup/restore", content=b"pas un zip", headers={"Content-Type": "application/zip"})
+    assert bad.status_code == 400

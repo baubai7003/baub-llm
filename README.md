@@ -17,6 +17,7 @@ Une application simple et modulaire pour utiliser des modèles d'IA **locaux** (
 - `secret_store.py` — Chiffrement Windows (DPAPI) des clés API enregistrées
 - `doc_reader.py` / `attachments.py` — Lecture des documents et pièces jointes
 - `memory_store.py` — Mémoire à long terme (`data/memory.json`)
+- `backup.py` — Export / restauration des données utilisateur (archive `.zip` dans `data/sauvegardes/`)
 - `static/` — Interface web basique (HTML / CSS / JS sans build)
 - `workspace_agent/` — Dossier sécurisé dans lequel l'agent peut lire/écrire des fichiers
 - `models_locaux/` — Modèles GGUF téléchargés
@@ -117,7 +118,8 @@ En cas d'échec de chargement d'un modèle GGUF, le message d'erreur affiché da
 - **Statistiques d'usage** : tokens envoyés/générés par modèle, nombre de réponses et temps passé, conservés dans `data/usage_stats.json` et consultables dans **Tâches & Réglages → Statistiques d'usage** (500 dernières réponses, réinitialisables).
 - **Contexte Ollama automatique** : la taille du contexte d'un modèle Ollama est lue via `/api/show` (et mise en cache) pour adapter l'historique, les pièces jointes et l'indicateur de contexte.
 - **Compatibilité avant téléchargement** : affichage de la RAM, du disque et du moteur GGUF de ce PC ; badge de compatibilité par fichier lors du listage d'un dépôt ; test détaillé (en-tête GGUF lu à distance par requêtes `Range`, architecture, quantification, RAM, disque, moteur) avant de télécharger un modèle ou sur un fichier local.
-- **Gestionnaire de modèles locaux** : dans **Modèles & Serveurs**, la liste des fichiers de `models_locaux/` affiche le nombre de fichiers et la taille totale, un badge de compatibilité rapide pour les `.gguf`, l'état « Configuré : … » / « Chargé en mémoire », la vérification détaillée, la configuration en GGUF et la suppression en deux clics (message explicite si le fichier est verrouillé par un modèle chargé).
+- **Gestionnaire de modèles locaux** : dans **Modèles & Serveurs**, la liste des fichiers de `models_locaux/` affiche le nombre de fichiers et la taille totale, le vrai verdict de compatibilité GGUF (en-tête lu localement, avec cache : fichier incomplet/MTP, architecture, quantification, RAM, disque), l'état « Configuré : … » / « Chargé en mémoire », la vérification détaillée, la configuration en GGUF et la suppression en deux clics (message explicite si le fichier est verrouillé par un modèle chargé).
+- **Sauvegarde & restauration** : dans **Tâches & Réglages**, exportez réglages, modèles configurés, discussions, pièces jointes, mémoire, profils, tâches et statistiques dans un `.zip` (`data/sauvegardes/`, 10 dernières conservées) et restaurez-le (confirmation en deux clics, sauvegarde de sécurité automatique de l'état courant avant remplacement). Les clés API chiffrées par DPAPI ne sont lisibles que sur le même PC et le même compte Windows.
 - **Fiabilité** : une discussion renommée ou créée pendant une génération n'est plus écrasée ; « Régénérer » / « Modifier » ne détruit plus l'historique si le modèle échoue ; « Arrêter » enregistre la réponse partielle (« Génération interrompue ») ; message explicite si un modèle GGUF récent n'est pas pris en charge par le moteur `llama-cpp-python` installé (voir Dépannage).
 - **Streaming GGUF réel** : les modèles GGUF locaux répondent token par token ; une seule instance du modèle est chargée et partagée.
 - **Qualité** : `ruff` + intégration continue GitHub Actions (`.github/workflows/ci.yml`).

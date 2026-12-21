@@ -289,3 +289,23 @@ def test_version_tuple_parsing():
     assert model_compat._version_tuple("0.3.38-hip") == (0, 3, 38)
     assert model_compat._version_tuple(None) is None
     assert model_compat._version_tuple("installé") is None
+
+
+def test_check_local_file_sync_reuses_cached_header(tmp_path, monkeypatch):
+    path = tmp_path / "m.gguf"
+    path.write_bytes(make_gguf(arch="llama"))
+    calls = 0
+    real_inspect = model_compat.inspect_gguf_file
+
+    async def counting(p):
+        nonlocal calls
+        calls += 1
+        return await real_inspect(p)
+
+    monkeypatch.setattr(model_compat, "inspect_gguf_file", counting)
+    monkeypatch.setattr(model_compat, "_GGUF_HEADER_CACHE", {})
+    first = model_compat.check_local_file_sync(path, system=_system())
+    second = model_compat.check_local_file_sync(path, system=_system())
+    assert first["level"] == "ok" and second["level"] == "ok"
+    assert "architecture llama" in second["model"]["summary"]
+    assert calls == 1
