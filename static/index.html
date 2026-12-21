@@ -132,6 +132,13 @@
                 Nom technique du modèle (ou chemin .gguf)
                 <input type="text" id="m-model-name" placeholder="Ex: llama3.2, gpt-4o-mini, ou chemin vers .gguf" />
               </label>
+              <div id="ollama-assist">
+                <button type="button" id="detect-ollama-btn" class="btn-secondary">🔎 Détecter les modèles</button>
+                <small class="field-hint">
+                  Interroge Ollama (URL du serveur ci-dessus, <code>http://localhost:11434</code> par défaut) et liste les modèles installés.
+                </small>
+                <div id="ollama-models-list" class="list-stack hidden"></div>
+              </div>
               <label>
                 Clé API (optionnel pour local)
                 <input type="password" id="m-api-key" placeholder="sk-..." autocomplete="new-password" />

@@ -291,3 +291,64 @@ def test_backup_export_download_and_restore_endpoints(client):
 
     bad = client.post("/api/backup/restore", content=b"pas un zip", headers={"Content-Type": "application/zip"})
     assert bad.status_code == 400
+
+
+def test_ollama_models_endpoint(client, monkeypatch):
+    import app as app_module
+
+    async def fake_list(base_url=""):
+        fake_list.called_with = base_url
+        return [
+            {
+                "name": "llama3.2:latest",
+                "size_bytes": 123,
+                "parameter_size": "3.2B",
+                "quantization": "Q4_K_M",
+            }
+        ]
+
+    monkeypatch.setattr(app_module, "list_ollama_models", fake_list)
+    r = client.get("/api/ollama/models", params={"base_url": "http://localhost:11434"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True and body["models"][0]["name"] == "llama3.2:latest"
+    assert fake_list.called_with == "http://localhost:11434" and "1 modèle" in body["message"]
+
+    async def fake_empty(_base_url=""):
+        return []
+
+    monkeypatch.setattr(app_module, "list_ollama_models", fake_empty)
+    body = client.get("/api/ollama/models").json()
+    assert body["models"] == [] and "ollama pull" in body["message"]
+
+    async def fake_invalid(_base_url=""):
+        raise ValueError("URL Ollama invalide : ftp://x")
+
+    monkeypatch.setattr(app_module, "list_ollama_models", fake_invalid)
+    assert client.get("/api/ollama/models", params={"base_url": "ftp://x"}).status_code == 400
+
+    async def fake_unreachable(_base_url=""):
+        raise app_module.ProviderError("Impossible de joindre Ollama sur http://localhost:11434.")
+
+    monkeypatch.setattr(app_module, "list_ollama_models", fake_unreachable)
+    r = client.get("/api/ollama/models")
+    assert r.status_code == 502 and "Impossible de joindre Ollama" in r.json()["detail"]
+
+
+def test_startup_cleans_orphan_part_files(isolated_storage, monkeypatch):
+    import app as app_module
+
+    static = isolated_storage / "static"
+    static.mkdir()
+    (static / "index.html").write_text("<html></html>", encoding="utf-8")
+    monkeypatch.setattr(app_module, "STATIC_DIR", static)
+    root = isolated_storage / "models_locaux"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / ".ancien.gguf.part").write_bytes(b"x")
+    (root / ".ancien.gguf.1234abcd.part").write_bytes(b"x")
+    (root / "garde.gguf").write_bytes(b"GGUF")
+
+    with TestClient(app_module.app, base_url="http://127.0.0.1:8000"):
+        assert not (root / ".ancien.gguf.part").exists()
+        assert not (root / ".ancien.gguf.1234abcd.part").exists()
+        assert (root / "garde.gguf").exists()

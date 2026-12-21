@@ -371,3 +371,76 @@ def test_gguf_stream_stops_the_worker_when_closed_early(isolated_storage, tmp_pa
     produced = _EndlessLlama.produced
     time.sleep(0.05)
     assert _EndlessLlama.produced == produced
+
+
+def _patch_providers_httpx(monkeypatch, handler):
+    real_client = httpx.AsyncClient
+
+    def factory(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(providers.httpx, "AsyncClient", factory)
+
+
+def test_list_ollama_models_returns_models_and_metadata(monkeypatch):
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        return httpx.Response(
+            200,
+            json={
+                "models": [
+                    {
+                        "name": "llama3.2:latest",
+                        "size": 2019393189,
+                        "modified_at": "2026-01-01T10:00:00Z",
+                        "details": {"parameter_size": "3.2B", "quantization_level": "Q4_K_M", "family": "llama"},
+                    },
+                    {"name": "mistral:7b"},
+                    {"size": 123},
+                    "pas un objet",
+                ]
+            },
+        )
+
+    _patch_providers_httpx(monkeypatch, handler)
+    models = asyncio.run(providers.list_ollama_models("http://localhost:11434/"))
+    assert seen["url"] == "http://localhost:11434/api/tags"
+    assert [m["name"] for m in models] == ["llama3.2:latest", "mistral:7b"]
+    assert models[0]["size_bytes"] == 2019393189
+    assert models[0]["parameter_size"] == "3.2B" and models[0]["quantization"] == "Q4_K_M"
+    assert models[1]["size_bytes"] is None and models[1]["parameter_size"] == ""
+
+
+def test_list_ollama_models_uses_default_url_and_reports_errors(monkeypatch):
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        if "localhost:11434" not in str(request.url):
+            return httpx.Response(500)
+        return httpx.Response(200, json={"models": []})
+
+    _patch_providers_httpx(monkeypatch, handler)
+    assert asyncio.run(providers.list_ollama_models("")) == []
+    assert calls == ["http://localhost:11434/api/tags"]
+
+    with pytest.raises(ValueError, match="invalide"):
+        asyncio.run(providers.list_ollama_models("ftp://localhost"))
+    with pytest.raises(ValueError, match="invalide"):
+        asyncio.run(providers.list_ollama_models("http://user:pass@localhost:11434"))
+    with pytest.raises(providers.ProviderError, match="HTTP 500"):
+        asyncio.run(providers.list_ollama_models("http://serveur.test:11434"))
+
+
+def test_list_ollama_models_unreachable_server(monkeypatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    _patch_providers_httpx(monkeypatch, handler)
+    with pytest.raises(providers.ProviderError, match="Impossible de joindre Ollama"):
+        asyncio.run(providers.list_ollama_models("http://localhost:11434"))
+    result = asyncio.run(providers.test_connection({"provider": "ollama", "base_url": "http://localhost:11434"}))
+    assert result["ok"] is False and "Impossible de joindre Ollama" in result["message"]

@@ -1070,3 +1070,26 @@ body {
   border-color: var(--primary-border);
   color: var(--text);
 }
+
+#ollama-assist {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+}
+
+.ollama-model-btn {
+  width: 100%;
+  text-align: left;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.ollama-model-btn:hover,
+.ollama-model-btn.selected {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary);
+}

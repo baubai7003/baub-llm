@@ -45,6 +45,7 @@ from providers import (
     close_http_client,
     get_context_limit,
     is_gguf_loaded,
+    list_ollama_models,
     refresh_context_limit,
     test_connection,
 )
@@ -89,6 +90,7 @@ def setup_logging() -> None:
 async def lifespan(_app: FastAPI):
     storage.ensure_dirs()
     setup_logging()
+    download_manager.cleanup_orphan_parts()
     plugin_manager.reload()
     yield
     await close_http_client()
@@ -741,6 +743,21 @@ async def api_test_model(payload: ModelPayload) -> dict[str, Any]:
         if existing:
             data["api_key"] = existing.get("api_key", "")
     return await test_connection(data)
+
+
+@app.get("/api/ollama/models")
+async def api_ollama_models(base_url: str = "") -> dict[str, Any]:
+    try:
+        models = await list_ollama_models(base_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ProviderError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    if models:
+        message = f"{len(models)} modèle(s) Ollama détecté(s)."
+    else:
+        message = "Aucun modèle installé dans Ollama (ex: ollama pull llama3.2)."
+    return {"ok": True, "models": models, "message": message}
 
 
 @app.get("/api/models/search-hf")

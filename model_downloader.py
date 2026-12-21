@@ -80,6 +80,24 @@ def sanitize_filename(raw_name: str) -> str:
     return safe
 
 
+def part_path_for(filename: str) -> Path:
+    """Stable partial-download path (same name across retries) so a cut download can resume."""
+    return storage.MODELS_LOCAL_DIR / f".{sanitize_filename(filename)}.part"
+
+
+def _parse_content_range(value: str | None) -> tuple[int | None, int | None, int | None]:
+    """Parse 'bytes start-end/total' (or 'bytes */total') -> (start, end, total)."""
+    if not value:
+        return None, None, None
+    match = re.match(r"^\s*bytes\s+(?:(\d+)-(\d+)|\*)/(\d+|\*)\s*$", value, re.IGNORECASE)
+    if not match:
+        return None, None, None
+    start = int(match.group(1)) if match.group(1) is not None else None
+    end = int(match.group(2)) if match.group(2) is not None else None
+    total = int(match.group(3)) if match.group(3) != "*" else None
+    return start, end, total
+
+
 def normalize_direct_download_url(raw_url: str) -> tuple[str, str]:
     """Normalize a Hugging Face or GitHub file URL into a direct download URL + source label."""
     url = _validate_external_https_url(raw_url, require_allowed_host=True)
@@ -355,6 +373,9 @@ class ModelDownloadManager:
     ) -> dict[str, Any]:
         direct_url, source = normalize_direct_download_url(raw_url)
         safe_name = sanitize_filename(filename) if filename and filename.strip() else sanitize_filename(direct_url)
+        for existing_job in self.jobs.values():
+            if existing_job.get("filename") == safe_name and existing_job.get("status") in ("queued", "downloading"):
+                raise DownloadError(f"Un téléchargement de « {safe_name} » est déjà en cours.")
 
         storage.MODELS_LOCAL_DIR.mkdir(parents=True, exist_ok=True)
         job_id = str(uuid.uuid4())[:8]
@@ -367,6 +388,7 @@ class ModelDownloadManager:
             "downloaded_bytes": 0,
             "total_bytes": None,
             "progress": 0,
+            "resumed_from_bytes": 0,
             "error": None,
             "auto_register": auto_register,
             "created_at": datetime.now().isoformat(timespec="seconds"),
@@ -386,9 +408,88 @@ class ModelDownloadManager:
             task.cancel()
         return dict(job)
 
+    def cleanup_orphan_parts(self) -> int:
+        """Delete leftover hidden .part files from previous runs (kept files of active jobs)."""
+        root = storage.MODELS_LOCAL_DIR
+        if not root.is_dir():
+            return 0
+        active = {
+            part_path_for(job["filename"]).name
+            for job in self.jobs.values()
+            if job.get("status") in ("queued", "downloading")
+        }
+        removed = 0
+        for path in root.iterdir():
+            if not path.is_file() or not path.name.startswith(".") or path.suffix != ".part":
+                continue
+            if path.name in active:
+                continue
+            try:
+                path.unlink()
+                removed += 1
+            except OSError:
+                continue
+        return removed
+
+    async def _download_to_part(self, client: httpx.AsyncClient, job: dict[str, Any], part_path: Path) -> None:
+        for _attempt in range(2):
+            existing = part_path.stat().st_size if part_path.is_file() else 0
+            headers = {"User-Agent": "BaubLLM/1.1"}
+            if existing > 0:
+                headers["Range"] = f"bytes={existing}-"
+            restart = False
+            async with client.stream("GET", job["url"], headers=headers) as resp:
+                status = resp.status_code
+                if status == 416 and existing > 0:
+                    _start, _end, total = _parse_content_range(resp.headers.get("content-range"))
+                    if total is not None and existing == total:
+                        job["total_bytes"] = total
+                        job["downloaded_bytes"] = existing
+                        job["progress"] = 99
+                        return
+                    part_path.unlink(missing_ok=True)
+                    restart = True
+                elif status >= 400:
+                    raise DownloadError(f"Erreur HTTP {status} lors du téléchargement.")
+                else:
+                    final_parsed = urlparse(str(resp.url))
+                    final_host = (final_parsed.hostname or "").lower()
+                    if final_parsed.scheme != "https" or _is_forbidden_ip_or_host(final_host):
+                        raise DownloadError("Redirection bloquée vers une URL non sécurisée.")
+
+                    append = existing > 0 and status == 206
+                    cr_start, _cr_end, cr_total = _parse_content_range(resp.headers.get("content-range"))
+                    if append and cr_start is not None and cr_start != existing:
+                        append = False
+                    downloaded = existing if append else 0
+                    if append:
+                        job["resumed_from_bytes"] = existing
+                    if append and cr_total is not None:
+                        total_bytes: int | None = cr_total
+                    else:
+                        content_len = resp.headers.get("content-length")
+                        total_bytes = int(content_len) if content_len and content_len.isdigit() else None
+                        if append and total_bytes is not None:
+                            total_bytes += existing
+                    job["total_bytes"] = total_bytes
+                    job["downloaded_bytes"] = downloaded
+                    if total_bytes:
+                        job["progress"] = min(99, int(downloaded * 100 / total_bytes))
+                    with part_path.open("ab" if append else "wb") as out_file:
+                        async for chunk in resp.aiter_bytes(chunk_size=CHUNK_SIZE):
+                            if not chunk:
+                                continue
+                            out_file.write(chunk)
+                            downloaded += len(chunk)
+                            job["downloaded_bytes"] = downloaded
+                            if job["total_bytes"]:
+                                job["progress"] = min(99, int(downloaded * 100 / job["total_bytes"]))
+            if not restart:
+                return
+
     async def _run_download(self, job_id: str, client_factory: Any = None) -> None:
         job = self.jobs[job_id]
-        part_path = storage.MODELS_LOCAL_DIR / f".{job['filename']}.{job_id}.part"
+        part_path = part_path_for(job["filename"])
         final_path = storage.MODELS_LOCAL_DIR / job["filename"]
 
         try:
@@ -399,33 +500,8 @@ class ModelDownloadManager:
                     follow_redirects=True,
                 )
             )
-            async with factory() as client, client.stream(
-                "GET",
-                job["url"],
-                headers={"User-Agent": "BaubLLM/1.1"},
-            ) as resp:
-                if resp.status_code >= 400:
-                    raise DownloadError(f"Erreur HTTP {resp.status_code} lors du téléchargement.")
-
-                final_host = (urlparse(str(resp.url)).hostname or "").lower()
-                if urlparse(str(resp.url)).scheme != "https" or _is_forbidden_ip_or_host(final_host):
-                    raise DownloadError("Redirection bloquée vers une URL non sécurisée.")
-
-                content_len = resp.headers.get("content-length")
-                if content_len and content_len.isdigit():
-                    job["total_bytes"] = int(content_len)
-
-                downloaded = 0
-                with part_path.open("wb") as out_file:
-                    async for chunk in resp.aiter_bytes(chunk_size=CHUNK_SIZE):
-                        if not chunk:
-                            continue
-                        out_file.write(chunk)
-                        downloaded += len(chunk)
-                        job["downloaded_bytes"] = downloaded
-                        if job["total_bytes"]:
-                            job["progress"] = min(99, int(downloaded * 100 / job["total_bytes"]))
-
+            async with factory() as client:
+                await self._download_to_part(client, job, part_path)
             os.replace(part_path, final_path)
             job["status"] = "completed"
             job["progress"] = 100
@@ -433,12 +509,14 @@ class ModelDownloadManager:
                 _register_downloaded_model(job["filename"], job["source"], job["url"])
         except asyncio.CancelledError:
             job["status"] = "cancelled"
-            job["error"] = "Téléchargement annulé."
-            part_path.unlink(missing_ok=True)
+            job["error"] = "Téléchargement annulé (relancez-le pour reprendre là où il s'est arrêté)."
+            if part_path.is_file() and part_path.stat().st_size == 0:
+                part_path.unlink(missing_ok=True)
         except Exception as exc:
             job["status"] = "error"
             job["error"] = str(exc)
-            part_path.unlink(missing_ok=True)
+            if part_path.is_file() and part_path.stat().st_size == 0:
+                part_path.unlink(missing_ok=True)
         finally:
             self._tasks.pop(job_id, None)
 

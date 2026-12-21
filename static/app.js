@@ -796,6 +796,48 @@ function fillModelForm(m = {}) {
     keyHint.classList.add("hidden");
     clearRow.classList.add("hidden");
   }
+  updateOllamaAssist();
+  document.getElementById("ollama-models-list").classList.add("hidden");
+  document.getElementById("ollama-models-list").innerHTML = "";
+}
+
+function updateOllamaAssist() {
+  const provider = document.getElementById("m-provider").value;
+  document.getElementById("ollama-assist").classList.toggle("hidden", provider !== "ollama");
+}
+
+function renderOllamaModels(models) {
+  const listEl = document.getElementById("ollama-models-list");
+  listEl.innerHTML = "";
+  listEl.classList.remove("hidden", "error");
+  if (!models || models.length === 0) {
+    showStatus(listEl, "Aucun modèle trouvé dans Ollama. Installez-en un avec : ollama pull llama3.2", true);
+    listEl.classList.add("status-box");
+    return;
+  }
+  listEl.classList.remove("status-box");
+  const hint = document.createElement("div");
+  hint.className = "field-hint";
+  hint.textContent = `${models.length} modèle(s) Ollama détecté(s) — cliquez sur un modèle pour renseigner son nom :`;
+  listEl.appendChild(hint);
+  models.forEach((m) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "item-box ollama-model-btn";
+    const meta = [m.parameter_size, m.quantization, m.size_bytes ? formatBytes(m.size_bytes) : ""]
+      .filter(Boolean)
+      .join(" • ");
+    btn.textContent = meta ? `${m.name} (${meta})` : m.name;
+    btn.onclick = () => {
+      document.getElementById("m-model-name").value = m.name;
+      const nameInput = document.getElementById("m-name");
+      if (!nameInput.value.trim()) nameInput.value = `Ollama ${m.name}`;
+      listEl.querySelectorAll(".ollama-model-btn").forEach((b) => b.classList.remove("selected"));
+      btn.classList.add("selected");
+      showToast(`Modèle sélectionné : ${m.name}`);
+    };
+    listEl.appendChild(btn);
+  });
 }
 
 /* --- Model Downloader (Hugging Face / GitHub) --- */
@@ -937,9 +979,10 @@ function renderDownloadsSection() {
       sub.className = "item-sub";
       const downloadedTxt = formatBytes(j.downloaded_bytes || 0);
       const totalTxt = j.total_bytes ? ` / ${formatBytes(j.total_bytes)}` : "";
+      const resumedTxt = j.resumed_from_bytes > 0 ? `reprise depuis ${formatBytes(j.resumed_from_bytes)} • ` : "";
       sub.textContent = j.error
         ? `Erreur : ${j.error}`
-        : `${j.source} • ${downloadedTxt}${totalTxt} (${j.progress || 0}%)`;
+        : `${j.source} • ${resumedTxt}${downloadedTxt}${totalTxt} (${j.progress || 0}%)`;
       if (j.error && j.status === "error") sub.style.color = "var(--danger)";
 
       box.append(top, sub);
@@ -1978,6 +2021,28 @@ document.getElementById("test-model-btn").addEventListener("click", async () => 
   }
 });
 
+document.getElementById("m-provider").addEventListener("change", updateOllamaAssist);
+
+document.getElementById("detect-ollama-btn").addEventListener("click", async () => {
+  const listEl = document.getElementById("ollama-models-list");
+  const btn = document.getElementById("detect-ollama-btn");
+  const baseUrl = document.getElementById("m-url").value.trim();
+  listEl.innerHTML = "";
+  listEl.classList.remove("hidden", "error");
+  listEl.classList.add("status-box");
+  showStatus(listEl, "Recherche des modèles Ollama en cours...");
+  btn.disabled = true;
+  try {
+    const res = await api(`/api/ollama/models?base_url=${encodeURIComponent(baseUrl)}`);
+    renderOllamaModels(res.models);
+  } catch (err) {
+    listEl.innerHTML = "";
+    showStatus(listEl, err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 /* --- Model Download Controls --- */
 document.getElementById("dl-search-hf-btn").addEventListener("click", async () => {
   const query = document.getElementById("dl-query-input").value.trim();
@@ -2229,4 +2294,5 @@ async function init() {
   }
 }
 
+updateOllamaAssist();
 init();

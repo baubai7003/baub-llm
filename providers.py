@@ -904,6 +904,51 @@ def uuid_hex() -> str:
     return uuid.uuid4().hex[:10]
 
 
+def _normalize_ollama_base(base_url: str) -> str:
+    raw = (base_url or "").strip().rstrip("/")
+    if not raw:
+        return "http://localhost:11434"
+    parsed = urlparse(raw)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(f"URL Ollama invalide : {raw} (ex: http://localhost:11434)")
+    if parsed.username or parsed.password:
+        raise ValueError("URL Ollama invalide : identifiants non autorisés dans l'URL.")
+    return raw
+
+
+async def list_ollama_models(base_url: str = "") -> list[dict[str, Any]]:
+    """List models installed in an Ollama server (GET /api/tags)."""
+    base = _normalize_ollama_base(base_url)
+    try:
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+            resp = await client.get(f"{base}/api/tags")
+    except httpx.HTTPError as exc:
+        raise ProviderError(
+            f"Impossible de joindre Ollama sur {base}. Vérifiez qu'Ollama est lancé (ollama serve)."
+        ) from exc
+    if resp.status_code >= 400:
+        raise ProviderError(f"Ollama a répondu HTTP {resp.status_code} sur {base}.")
+    data = _safe_json(resp, "Ollama")
+    raw_models = data.get("models", [])
+    models: list[dict[str, Any]] = []
+    for item in raw_models if isinstance(raw_models, list) else []:
+        if not isinstance(item, dict) or not item.get("name"):
+            continue
+        details = item.get("details") if isinstance(item.get("details"), dict) else {}
+        size = item.get("size")
+        models.append(
+            {
+                "name": str(item["name"]),
+                "size_bytes": size if isinstance(size, int) else None,
+                "parameter_size": str(details.get("parameter_size") or ""),
+                "quantization": str(details.get("quantization_level") or ""),
+                "family": str(details.get("family") or ""),
+                "modified_at": str(item.get("modified_at") or ""),
+            }
+        )
+    return models
+
+
 async def test_connection(model_cfg: dict[str, Any]) -> dict[str, Any]:
     """Verify connectivity to a configured provider and optionally return available models."""
     provider = model_cfg.get("provider", "mock")
@@ -912,21 +957,15 @@ async def test_connection(model_cfg: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, "message": "Mode démo hors-ligne prêt.", "available_models": ["demo-assistant"]}
 
     if provider == "ollama":
-        base_url = (model_cfg.get("base_url") or "http://localhost:11434").strip().rstrip("/")
         try:
-            async with httpx.AsyncClient(timeout=8.0) as client:
-                resp = await client.get(f"{base_url}/api/tags")
-            if resp.status_code >= 400:
-                return {"ok": False, "message": f"Erreur HTTP {resp.status_code}", "available_models": []}
-            data = _safe_json(resp, "Ollama")
-            models = [m.get("name") for m in data.get("models", []) if isinstance(m, dict) and m.get("name")]
-            return {
-                "ok": True,
-                "message": f"Ollama connecté ({len(models)} modèle(s) trouvé(s)).",
-                "available_models": models,
-            }
-        except Exception as exc:
-            return {"ok": False, "message": f"Ollama inaccessible sur {base_url} : {exc}", "available_models": []}
+            models = [m["name"] for m in await list_ollama_models(model_cfg.get("base_url") or "")]
+        except (ProviderError, ValueError) as exc:
+            return {"ok": False, "message": str(exc), "available_models": []}
+        return {
+            "ok": True,
+            "message": f"Ollama connecté ({len(models)} modèle(s) trouvé(s)).",
+            "available_models": models,
+        }
 
     if provider == "openai_compatible":
         try:

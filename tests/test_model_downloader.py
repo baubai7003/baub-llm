@@ -234,7 +234,9 @@ class _SlowStream(httpx.AsyncByteStream):
         yield b"y" * 1024
 
 
-def test_download_can_be_cancelled(isolated_storage):
+def test_download_can_be_cancelled(isolated_storage, monkeypatch):
+    monkeypatch.setattr(model_downloader, "CHUNK_SIZE", 64)
+
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, stream=_SlowStream())
 
@@ -248,5 +250,163 @@ def test_download_can_be_cancelled(isolated_storage):
         await asyncio.sleep(0.05)
 
     job = _run_download(handler, on_running=on_running)
-    assert job["status"] == "cancelled" and job["error"] == "Téléchargement annulé."
-    assert not list(storage.MODELS_LOCAL_DIR.iterdir())
+    assert job["status"] == "cancelled" and "relancez" in job["error"]
+    part = storage.MODELS_LOCAL_DIR / ".modele.gguf.part"
+    assert part.is_file() and part.stat().st_size == 1024
+
+
+def test_download_resumes_with_range_header_after_interruption(isolated_storage):
+    payload = b"GGUF" + bytes(range(250))
+    part = storage.MODELS_LOCAL_DIR / ".modele.gguf.part"
+    part.write_bytes(payload[:120])
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["range"] = request.headers.get("range")
+        remaining = payload[120:]
+        return httpx.Response(
+            206,
+            content=remaining,
+            headers={"content-range": f"bytes 120-{len(payload) - 1}/{len(payload)}"},
+        )
+
+    job = _run_download(handler)
+    assert seen["range"] == "bytes=120-"
+    assert job["status"] == "completed" and job["progress"] == 100
+    assert job["resumed_from_bytes"] == 120
+    assert job["downloaded_bytes"] == len(payload) and job["total_bytes"] == len(payload)
+    assert (storage.MODELS_LOCAL_DIR / "modele.gguf").read_bytes() == payload
+    assert not part.exists()
+
+
+def test_download_restarts_when_server_ignores_range(isolated_storage):
+    payload = b"GGUF" + b"1" * 80
+    part = storage.MODELS_LOCAL_DIR / ".modele.gguf.part"
+    part.write_bytes(b"x" * 15)
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("range"))
+        return httpx.Response(200, content=payload)
+
+    job = _run_download(handler)
+    assert seen == ["bytes=15-"]
+    assert job["status"] == "completed" and job["resumed_from_bytes"] == 0
+    assert (storage.MODELS_LOCAL_DIR / "modele.gguf").read_bytes() == payload
+
+
+def test_download_restarts_when_range_not_satisfiable(isolated_storage):
+    payload = b"GGUF" + b"2" * 40
+    part = storage.MODELS_LOCAL_DIR / ".modele.gguf.part"
+    part.write_bytes(b"x" * 500)
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("range"))
+        if request.headers.get("range"):
+            return httpx.Response(416, headers={"content-range": f"bytes */{len(payload)}"})
+        return httpx.Response(200, content=payload)
+
+    job = _run_download(handler)
+    assert seen == ["bytes=500-", None]
+    assert job["status"] == "completed" and job["resumed_from_bytes"] == 0
+    assert (storage.MODELS_LOCAL_DIR / "modele.gguf").read_bytes() == payload
+
+
+def test_download_finalizes_when_part_is_already_complete(isolated_storage):
+    payload = b"GGUF" + b"3" * 30
+    part = storage.MODELS_LOCAL_DIR / ".modele.gguf.part"
+    part.write_bytes(payload)
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("range"))
+        return httpx.Response(416, headers={"content-range": f"bytes */{len(payload)}"})
+
+    job = _run_download(handler)
+    assert seen == [f"bytes={len(payload)}-"]
+    assert job["status"] == "completed" and job["progress"] == 100
+    assert (storage.MODELS_LOCAL_DIR / "modele.gguf").read_bytes() == payload
+    assert not part.exists()
+
+
+class _BrokenStream(httpx.AsyncByteStream):
+    async def __aiter__(self):
+        yield b"a" * 64
+        raise httpx.ReadError("connexion coupée")
+
+
+def test_network_error_keeps_partial_file_for_next_attempt(isolated_storage, monkeypatch):
+    monkeypatch.setattr(model_downloader, "CHUNK_SIZE", 64)
+    payload = b"a" * 64 + b"b" * 64
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.headers.get("range"))
+        if len(calls) == 1:
+            return httpx.Response(200, stream=_BrokenStream())
+        return httpx.Response(
+            206,
+            content=payload[64:],
+            headers={"content-range": f"bytes 64-{len(payload) - 1}/{len(payload)}"},
+        )
+
+    manager = model_downloader.ModelDownloadManager()
+
+    def factory():
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True)
+
+    async def scenario():
+        first = manager.start_download(
+            "https://huggingface.co/owner/repo/resolve/main/modele.gguf", client_factory=factory
+        )
+        for _ in range(300):
+            if manager.jobs[first["id"]]["status"] not in ("queued", "downloading"):
+                break
+            await asyncio.sleep(0.01)
+        assert manager.jobs[first["id"]]["status"] == "error"
+        part = storage.MODELS_LOCAL_DIR / ".modele.gguf.part"
+        assert part.is_file() and part.stat().st_size == 64
+
+        second = manager.start_download(
+            "https://huggingface.co/owner/repo/resolve/main/modele.gguf", client_factory=factory
+        )
+        for _ in range(300):
+            if manager.jobs[second["id"]]["status"] not in ("queued", "downloading"):
+                break
+            await asyncio.sleep(0.01)
+        return manager.jobs[second["id"]]
+
+    job = asyncio.run(scenario())
+    assert calls == [None, "bytes=64-"]
+    assert job["status"] == "completed" and job["resumed_from_bytes"] == 64
+    assert (storage.MODELS_LOCAL_DIR / "modele.gguf").read_bytes() == payload
+
+
+def test_start_download_rejects_duplicate_active_file(isolated_storage):
+    manager = model_downloader.ModelDownloadManager()
+    manager.jobs["old"] = {"filename": "modele.gguf", "status": "downloading"}
+    with pytest.raises(model_downloader.DownloadError, match="déjà en cours"):
+        asyncio.run(
+            manager.start_download("https://huggingface.co/owner/repo/resolve/main/modele.gguf")
+        )
+
+
+def test_cleanup_orphan_parts_removes_only_inactive_part_files(isolated_storage):
+    root = storage.MODELS_LOCAL_DIR
+    root.mkdir(parents=True, exist_ok=True)
+    (root / ".modele.gguf.part").write_bytes(b"x")
+    (root / ".modele.gguf.abcd1234.part").write_bytes(b"x")
+    (root / ".actif.gguf.part").write_bytes(b"x")
+    (root / "modele.gguf").write_bytes(b"GGUF")
+
+    manager = model_downloader.ModelDownloadManager()
+    manager.jobs["run"] = {"filename": "actif.gguf", "status": "downloading"}
+    removed = manager.cleanup_orphan_parts()
+    assert removed == 2
+    remaining = sorted(p.name for p in root.iterdir())
+    assert remaining == [".actif.gguf.part", "modele.gguf"]
+
+    manager.jobs.clear()
+    assert manager.cleanup_orphan_parts() == 1
+    assert sorted(p.name for p in root.iterdir()) == ["modele.gguf"]
