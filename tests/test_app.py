@@ -611,3 +611,35 @@ def test_update_check_endpoint_and_config_flag(client, monkeypatch):
     r = client.post("/api/config", json={"check_updates": False})
     assert r.status_code == 200 and r.json()["config"]["check_updates"] is False
     assert client.get("/api/state").json()["config"]["check_updates"] is False
+
+
+def test_appearance_config_defaults_and_updates(client):
+    cfg = client.get("/api/state").json()["config"]
+    assert cfg["theme"] == "light"
+    assert cfg["theme_accent"] == "teal"
+    assert cfg["theme_high_contrast"] is False
+    assert cfg["theme_variant"] == "classic"
+    assert cfg["ui_density"] == "comfortable"
+
+    r = client.post(
+        "/api/config",
+        json={
+            "theme": "system",
+            "theme_accent": "blue",
+            "theme_high_contrast": True,
+            "theme_variant": "deep",
+            "ui_density": "compact",
+        },
+    )
+    assert r.status_code == 200
+    saved = client.get("/api/state").json()["config"]
+    assert saved["theme"] == "system"
+    assert saved["theme_accent"] == "blue"
+    assert saved["theme_high_contrast"] is True
+    assert saved["theme_variant"] == "deep"
+    assert saved["ui_density"] == "compact"
+
+    assert client.post("/api/config", json={"theme": "neon"}).status_code == 422
+    assert client.post("/api/config", json={"theme_accent": "pink"}).status_code == 422
+    assert client.post("/api/config", json={"theme_variant": "fancy"}).status_code == 422
+    assert client.post("/api/config", json={"ui_density": "tiny"}).status_code == 422

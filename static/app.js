@@ -60,16 +60,102 @@ function getActiveConversation() {
   );
 }
 
-/* --- Theme --- */
-function applyTheme(theme) {
-  const mode = theme === "dark" ? "dark" : "light";
-  document.documentElement.setAttribute("data-theme", mode);
+/* --- Theme & apparence --- */
+const THEME_MODES = ["light", "dark", "system"];
+const THEME_ACCENTS = ["teal", "blue", "amber", "violet"];
+let themeAnimTimer = null;
+
+function prefersDarkScheme() {
+  return Boolean(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+}
+
+function resolveTheme(theme) {
+  if (theme === "system") return prefersDarkScheme() ? "dark" : "light";
+  return theme === "dark" ? "dark" : "light";
+}
+
+function flashThemeTransition() {
+  if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const root = document.documentElement;
+  root.classList.add("theme-anim");
+  clearTimeout(themeAnimTimer);
+  themeAnimTimer = setTimeout(() => root.classList.remove("theme-anim"), 280);
+}
+
+function applyTheme(theme, cfg = state.config) {
+  const wanted = theme === undefined ? cfg.theme : theme;
+  const mode = resolveTheme(wanted);
+  const root = document.documentElement;
+  const previous = root.getAttribute("data-theme");
+  root.setAttribute("data-theme", mode);
+  root.setAttribute("data-accent", THEME_ACCENTS.includes(cfg.theme_accent) ? cfg.theme_accent : "teal");
+  root.setAttribute("data-contrast", cfg.theme_high_contrast ? "high" : "normal");
+  root.setAttribute("data-variant", cfg.theme_variant === "deep" ? "deep" : "classic");
+  root.setAttribute("data-density", cfg.ui_density === "compact" ? "compact" : "comfortable");
+  if (previous && previous !== mode) flashThemeTransition();
   const btn = document.getElementById("theme-toggle-btn");
   if (btn) {
     const label = mode === "dark" ? "Passer en thème clair" : "Passer en thème sombre";
     btn.title = label;
     btn.setAttribute("aria-label", label);
   }
+}
+
+function syncAppearanceControls() {
+  const cfg = state.config || {};
+  const checked = (name, value) => {
+    const el = document.querySelector(`#appearance-card input[name="${name}"][value="${value}"]`);
+    if (el) el.checked = true;
+  };
+  checked("theme", THEME_MODES.includes(cfg.theme) ? cfg.theme : "light");
+  checked("accent", THEME_ACCENTS.includes(cfg.theme_accent) ? cfg.theme_accent : "teal");
+  checked("variant", cfg.theme_variant === "deep" ? "deep" : "classic");
+  checked("density", cfg.ui_density === "compact" ? "compact" : "comfortable");
+  const contrast = document.getElementById("a-contrast");
+  if (contrast) contrast.checked = Boolean(cfg.theme_high_contrast);
+}
+
+async function updateAppearance(patch) {
+  const previous = { ...state.config };
+  state.config = { ...state.config, ...patch };
+  applyTheme(state.config.theme, state.config);
+  syncAppearanceControls();
+  try {
+    const res = await api("/api/config", { method: "POST", body: JSON.stringify(patch) });
+    state.config = res.config;
+    applyTheme(state.config.theme, state.config);
+    syncAppearanceControls();
+  } catch (err) {
+    state.config = previous;
+    applyTheme(state.config.theme, state.config);
+    syncAppearanceControls();
+    showToast(err.message, true);
+  }
+}
+
+/* --- Barre latérale repliable --- */
+const SIDEBAR_STORAGE_KEY = "baubSidebarCollapsed";
+
+function applySidebarState(collapsed) {
+  const layout = document.querySelector(".layout");
+  const btn = document.getElementById("sidebar-toggle-btn");
+  if (layout) layout.classList.toggle("sidebar-collapsed", collapsed);
+  if (btn) {
+    const label = collapsed ? "Déplier la barre latérale" : "Replier la barre latérale";
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
+    btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  }
+}
+
+function initSidebarState() {
+  let collapsed = false;
+  try {
+    collapsed = localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1";
+  } catch {
+    collapsed = false;
+  }
+  applySidebarState(collapsed);
 }
 
 /* --- Safe Offline Markdown Renderer --- */
@@ -254,21 +340,23 @@ function attachCodeCopyHandlers(container) {
 }
 
 /* --- Navigation --- */
+function switchView(view) {
+  const target = document.getElementById(`view-${view}`);
+  if (!target) return;
+  document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
+  document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v === target));
+  if (view === "settings") {
+    loadMemory();
+    loadUsageStats();
+  }
+  if (view === "models") {
+    refreshSystemInfo();
+    refreshLocalFiles();
+  }
+}
+
 document.querySelectorAll(".nav-btn").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll(".nav-btn").forEach((b) => b.classList.remove("active"));
-    document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
-    btn.classList.add("active");
-    document.getElementById(`view-${btn.dataset.view}`).classList.add("active");
-    if (btn.dataset.view === "settings") {
-      loadMemory();
-      loadUsageStats();
-    }
-    if (btn.dataset.view === "models") {
-      refreshSystemInfo();
-      refreshLocalFiles();
-    }
-  });
+  btn.addEventListener("click", () => switchView(btn.dataset.view));
 });
 
 /* --- Rendering --- */
@@ -743,6 +831,47 @@ function startEditMessage(idx, div, m) {
   ta.focus();
 }
 
+function buildWelcomeElement() {
+  const wrap = document.createElement("div");
+  wrap.className = "welcome";
+  wrap.innerHTML = `
+    <div class="welcome-hero">
+      <img class="welcome-mark" src="/static/icon.png" alt="" width="48" height="48" />
+      <h2>Bienvenue dans Baub LLM</h2>
+      <p>Vos modèles d'IA sur ce PC ou sur un serveur, avec agent et plugins. Choisissez un modèle ci-dessus et posez votre question.</p>
+    </div>
+    <div class="welcome-grid">
+      <div class="welcome-card">
+        <span class="welcome-card-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></svg></span>
+        <strong>IA locale</strong>
+        <p>Ollama, LM Studio ou fichiers GGUF : vos échanges restent sur ce PC.</p>
+      </div>
+      <div class="welcome-card">
+        <span class="welcome-card-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg></span>
+        <strong>Serveur distant</strong>
+        <p>Connectez une API compatible OpenAI : OpenAI, Groq, vLLM, etc.</p>
+      </div>
+      <div class="welcome-card">
+        <span class="welcome-card-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></span>
+        <strong>Agent &amp; plugins</strong>
+        <p>Notes, fichiers, documents et recherche web, avec confirmation des actions sensibles.</p>
+      </div>
+    </div>
+    <div class="welcome-foot">
+      <button type="button" class="btn-secondary" data-goto="models">Configurer un modèle</button>
+      <button type="button" class="btn-ghost" data-goto="settings">Ouvrir les réglages</button>
+    </div>
+    <p class="welcome-tip">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+      Joignez un PDF, un document ou une image avec le trombone, ou lancez une tâche rapide ci-dessus.
+    </p>
+  `;
+  wrap.querySelectorAll("[data-goto]").forEach((btn) => {
+    btn.addEventListener("click", () => switchView(btn.dataset.goto));
+  });
+  return wrap;
+}
+
 function renderMessages() {
   const box = document.getElementById("messages");
   box.innerHTML = "";
@@ -750,11 +879,7 @@ function renderMessages() {
   updateTokenBadge();
 
   if (!conv || !conv.messages || conv.messages.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "msg assistant msg-empty";
-    empty.textContent =
-      "Bonjour ! Sélectionnez un modèle (local Ollama ou serveur distant), activez ou non le Mode Agent, et posez votre question ou cliquez sur une tâche rapide ci-dessus.";
-    box.appendChild(empty);
+    box.appendChild(buildWelcomeElement());
     return;
   }
 
@@ -1154,7 +1279,7 @@ function renderDownloadsSection() {
   jobsBox.innerHTML = "";
   if (!state.downloads || state.downloads.length === 0) {
     const empty = document.createElement("div");
-    empty.className = "item-sub";
+    empty.className = "empty-note";
     empty.textContent = "Aucun téléchargement pour le moment.";
     jobsBox.appendChild(empty);
   } else {
@@ -1227,7 +1352,7 @@ function renderDownloadsSection() {
   filesBox.innerHTML = "";
   if (!state.localFiles || state.localFiles.length === 0) {
     const empty = document.createElement("div");
-    empty.className = "item-sub";
+    empty.className = "empty-note";
     empty.textContent = "Aucun fichier dans models_locaux/.";
     filesBox.appendChild(empty);
   } else {
@@ -1559,6 +1684,7 @@ function renderSettingsView() {
   document.getElementById("s-memory-enabled").checked = state.config.memory_enabled !== false;
   document.getElementById("s-check-updates").checked = state.config.check_updates !== false;
   document.getElementById("s-gguf-ctx").value = state.config.gguf_context_size || 4096;
+  syncAppearanceControls();
 
   const list = document.getElementById("tasks-manage-list");
   list.innerHTML = "";
@@ -1790,7 +1916,7 @@ function renderMemoryList() {
   const items = state.memory || [];
   if (items.length === 0) {
     const empty = document.createElement("div");
-    empty.className = "item-sub";
+    empty.className = "empty-note";
     empty.textContent = "Aucun souvenir pour le moment.";
     list.appendChild(empty);
     return;
@@ -1860,7 +1986,7 @@ function renderUsageStats() {
   const stats = state.usageStats;
   if (!stats || !stats.totals || !stats.totals.requests) {
     const empty = document.createElement("div");
-    empty.className = "item-sub";
+    empty.className = "empty-note";
     empty.textContent = "Aucune réponse enregistrée pour le moment.";
     box.appendChild(empty);
     return;
@@ -2236,19 +2362,42 @@ document.getElementById("export-chat-btn").addEventListener("click", () => {
   URL.revokeObjectURL(url);
 });
 
-document.getElementById("theme-toggle-btn").addEventListener("click", async () => {
-  const nextTheme = state.config.theme === "dark" ? "light" : "dark";
-  applyTheme(nextTheme);
+document.getElementById("theme-toggle-btn").addEventListener("click", () => {
+  const nextTheme = resolveTheme(state.config.theme) === "dark" ? "light" : "dark";
+  updateAppearance({ theme: nextTheme });
+});
+
+document.getElementById("appearance-card").addEventListener("change", (e) => {
+  const t = e.target;
+  if (!t || (!t.name && t.id !== "a-contrast")) return;
+  const patch = {};
+  if (t.name === "theme" && t.checked) patch.theme = t.value;
+  else if (t.name === "accent" && t.checked) patch.theme_accent = t.value;
+  else if (t.name === "variant" && t.checked) patch.theme_variant = t.value;
+  else if (t.name === "density" && t.checked) patch.ui_density = t.value;
+  else if (t.id === "a-contrast") patch.theme_high_contrast = t.checked;
+  if (Object.keys(patch).length > 0) updateAppearance(patch);
+});
+
+document.getElementById("sidebar-toggle-btn").addEventListener("click", () => {
+  const layout = document.querySelector(".layout");
+  const collapsed = !(layout && layout.classList.contains("sidebar-collapsed"));
+  applySidebarState(collapsed);
   try {
-    const res = await api("/api/config", {
-      method: "POST",
-      body: JSON.stringify({ theme: nextTheme }),
-    });
-    state.config = res.config;
-  } catch (err) {
-    showToast(err.message, true);
+    localStorage.setItem(SIDEBAR_STORAGE_KEY, collapsed ? "1" : "0");
+  } catch {
+    // Préférence non mémorisée si le stockage local est indisponible.
   }
 });
+
+if (window.matchMedia) {
+  const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
+  const onSchemeChange = () => {
+    if (state.config.theme === "system") applyTheme("system", state.config);
+  };
+  if (darkQuery.addEventListener) darkQuery.addEventListener("change", onSchemeChange);
+  else if (darkQuery.addListener) darkQuery.addListener(onSchemeChange);
+}
 
 /* --- Models Form --- */
 function readModelForm() {
@@ -2602,6 +2751,7 @@ document.getElementById("update-banner-close").addEventListener("click", () => {
 
 /* --- Init --- */
 async function init() {
+  initSidebarState();
   try {
     const data = await api("/api/state");
     state.config = data.config;

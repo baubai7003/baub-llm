@@ -76,6 +76,10 @@ DEFAULT_MODELS: list[dict[str, Any]] = [
 DEFAULT_CONFIG: dict[str, Any] = {
     "active_model_id": "demo-local",
     "theme": "light",
+    "theme_accent": "teal",
+    "theme_high_contrast": False,
+    "theme_variant": "classic",
+    "ui_density": "comfortable",
     "system_prompt": (
         "Tu es un assistant personnel utile, clair et concis. "
         "Réponds en français sauf si l'utilisateur écrit dans une autre langue."

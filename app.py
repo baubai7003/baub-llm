@@ -465,7 +465,11 @@ class ModelCompatPayload(BaseModel):
 
 class ConfigPayload(BaseModel):
     active_model_id: str | None = None
-    theme: Literal["light", "dark"] | None = None
+    theme: Literal["light", "dark", "system"] | None = None
+    theme_accent: Literal["teal", "blue", "amber", "violet"] | None = None
+    theme_high_contrast: bool | None = None
+    theme_variant: Literal["classic", "deep"] | None = None
+    ui_density: Literal["comfortable", "compact"] | None = None
     system_prompt: str | None = None
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     agent_mode_default: bool | None = None
@@ -1068,6 +1072,14 @@ def api_update_config(payload: ConfigPayload) -> dict[str, Any]:
         cfg["active_model_id"] = payload.active_model_id
     if payload.theme is not None:
         cfg["theme"] = payload.theme
+    if payload.theme_accent is not None:
+        cfg["theme_accent"] = payload.theme_accent
+    if payload.theme_high_contrast is not None:
+        cfg["theme_high_contrast"] = payload.theme_high_contrast
+    if payload.theme_variant is not None:
+        cfg["theme_variant"] = payload.theme_variant
+    if payload.ui_density is not None:
+        cfg["ui_density"] = payload.ui_density
     if payload.system_prompt is not None:
         cfg["system_prompt"] = payload.system_prompt
     if payload.temperature is not None:
