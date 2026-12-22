@@ -79,6 +79,7 @@ if ($LASTEXITCODE -eq 0) {
   --hidden-import "usage" `
   --hidden-import "memory_store" `
   --hidden-import "backup" `
+  --hidden-import "journal" `
   --hidden-import "model_compat" `
   --hidden-import "doc_reader" `
   --hidden-import "attachments" `

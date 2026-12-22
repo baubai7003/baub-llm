@@ -16,6 +16,7 @@ PLUGIN_INFO = {
 
 MAX_READ_BYTES = 16_384
 MAX_READ_CHARS = 8_000
+MAX_UNDO_BYTES = 256_000
 
 
 def _safe_path(rel_path: str) -> Path:
@@ -73,6 +74,41 @@ def write_file_tool(arguments: dict[str, Any]) -> str:
     return f"Fichier écrit avec succès : workspace_agent/{path_str}"
 
 
+def snapshot_write(arguments: dict[str, Any]) -> dict[str, Any] | None:
+    path_str = str(arguments.get("path", "")).strip()
+    if not path_str:
+        return None
+    try:
+        target = _safe_path(path_str)
+    except ValueError:
+        return None
+    if not target.exists():
+        return {"path": path_str, "existed": False}
+    if not target.is_file():
+        return None
+    raw = target.read_bytes()
+    if len(raw) > MAX_UNDO_BYTES or b"\x00" in raw[:1024]:
+        return None
+    return {"path": path_str, "existed": True, "content": raw.decode("utf-8", errors="replace")}
+
+
+def undo_write(snapshot: Any) -> str:
+    if not isinstance(snapshot, dict):
+        return "Erreur : instantané d'annulation invalide."
+    path_str = str(snapshot.get("path", "")).strip()
+    if not path_str:
+        return "Erreur : chemin d'annulation manquant."
+    target = _safe_path(path_str)
+    if snapshot.get("existed"):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(str(snapshot.get("content") or ""), encoding="utf-8")
+        return f"Fichier restauré dans son état précédent : workspace_agent/{path_str}"
+    if target.exists() and target.is_file():
+        target.unlink()
+        return f"Création annulée : workspace_agent/{path_str} supprimé."
+    return f"Rien à annuler : workspace_agent/{path_str} n'existe plus."
+
+
 TOOLS = [
     {
         "name": "list_files",
@@ -105,5 +141,7 @@ TOOLS = [
             "required": ["path", "content"],
         },
         "handler": write_file_tool,
+        "snapshot": snapshot_write,
+        "undo": undo_write,
     },
 ]

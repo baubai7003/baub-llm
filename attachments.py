@@ -116,11 +116,7 @@ def image_file(attachment_id: str) -> tuple[Path, str] | None:
     return None
 
 
-def externalize_message(message: dict[str, Any]) -> dict[str, Any]:
-    """Copy of a message where attachment texts/images are moved to data/attachments/ files."""
-    attachments_list = message.get("attachments")
-    if not attachments_list or not any("text" in a or "data" in a for a in attachments_list):
-        return message
+def _externalize_list(attachments_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
     stored = []
     for a in attachments_list:
         if "text" in a:
@@ -145,9 +141,42 @@ def externalize_message(message: dict[str, Any]) -> dict[str, Any]:
             stored.append(att)
         else:
             stored.append(a)
-    out = dict(message)
-    out["attachments"] = stored
+    return stored
+
+
+def _externalize_message_deep(message: dict[str, Any]) -> dict[str, Any]:
+    out = message
+    attachments_list = out.get("attachments")
+    if attachments_list and any("text" in a or "data" in a for a in attachments_list):
+        out = {**out, "attachments": _externalize_list(attachments_list)}
+    branches = out.get("branches")
+    if isinstance(branches, list) and branches:
+        new_branches = []
+        changed = False
+        for branch in branches:
+            if not isinstance(branch, dict):
+                new_branches.append(branch)
+                continue
+            new_branch = branch
+            b_atts = branch.get("attachments")
+            if b_atts and any("text" in a or "data" in a for a in b_atts):
+                new_branch = {**new_branch, "attachments": _externalize_list(b_atts)}
+                changed = True
+            response = new_branch.get("response")
+            if isinstance(response, dict):
+                new_response = _externalize_message_deep(response)
+                if new_response is not response:
+                    new_branch = {**new_branch, "response": new_response}
+                    changed = True
+            new_branches.append(new_branch)
+        if changed:
+            out = {**out, "branches": new_branches}
     return out
+
+
+def externalize_message(message: dict[str, Any]) -> dict[str, Any]:
+    """Copy of a message where attachment texts/images are moved to data/attachments/ files."""
+    return _externalize_message_deep(message)
 
 
 def externalize_conversations(conversations: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -162,13 +191,7 @@ def externalize_conversations(conversations: list[dict[str, Any]]) -> list[dict[
     return result
 
 
-def hydrate_message(message: dict[str, Any]) -> dict[str, Any]:
-    """Copy of a message with attachment texts reloaded from data/attachments/."""
-    attachments_list = message.get("attachments")
-    if not attachments_list or all(
-        "text" in a or _is_image(a) or not a.get("id") for a in attachments_list
-    ):
-        return message
+def _hydrate_list(attachments_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
     hydrated = []
     for a in attachments_list:
         if "text" not in a and not _is_image(a) and a.get("id"):
@@ -176,9 +199,44 @@ def hydrate_message(message: dict[str, Any]) -> dict[str, Any]:
             if text is not None:
                 a = {**a, "text": text}
         hydrated.append(a)
-    out = dict(message)
-    out["attachments"] = hydrated
+    return hydrated
+
+
+def _hydrate_message_deep(message: dict[str, Any]) -> dict[str, Any]:
+    out = message
+    attachments_list = out.get("attachments")
+    if attachments_list and not all(
+        "text" in a or _is_image(a) or not a.get("id") for a in attachments_list
+    ):
+        out = {**out, "attachments": _hydrate_list(attachments_list)}
+    branches = out.get("branches")
+    if isinstance(branches, list) and branches:
+        new_branches = []
+        changed = False
+        for branch in branches:
+            if not isinstance(branch, dict):
+                new_branches.append(branch)
+                continue
+            new_branch = branch
+            b_atts = branch.get("attachments")
+            if b_atts and not all("text" in a or _is_image(a) or not a.get("id") for a in b_atts):
+                new_branch = {**new_branch, "attachments": _hydrate_list(b_atts)}
+                changed = True
+            response = new_branch.get("response")
+            if isinstance(response, dict):
+                new_response = _hydrate_message_deep(response)
+                if new_response is not response:
+                    new_branch = {**new_branch, "response": new_response}
+                    changed = True
+            new_branches.append(new_branch)
+        if changed:
+            out = {**out, "branches": new_branches}
     return out
+
+
+def hydrate_message(message: dict[str, Any]) -> dict[str, Any]:
+    """Copy of a message with attachment texts reloaded from data/attachments/."""
+    return _hydrate_message_deep(message)
 
 
 def hydrate_conversations(conversations: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -193,17 +251,30 @@ def hydrate_conversations(conversations: list[dict[str, Any]]) -> list[dict[str,
     return result
 
 
+def _iter_referenced_ids(message: dict[str, Any]):
+    for a in message.get("attachments") or []:
+        if a.get("id"):
+            yield str(a["id"])
+    for branch in message.get("branches") or []:
+        if not isinstance(branch, dict):
+            continue
+        for a in branch.get("attachments") or []:
+            if a.get("id"):
+                yield str(a["id"])
+        if isinstance(branch.get("response"), dict):
+            yield from _iter_referenced_ids(branch["response"])
+
+
 def prune_unreferenced(conversations: list[dict[str, Any]]) -> None:
     """Delete attachment files no longer referenced by any stored conversation."""
     folder = _store_dir()
     if not folder.is_dir():
         return
     referenced = {
-        str(a.get("id"))
+        att_id
         for conv in conversations
         for msg in conv.get("messages") or []
-        for a in msg.get("attachments") or []
-        if a.get("id")
+        for att_id in _iter_referenced_ids(msg)
     }
     for path in folder.iterdir():
         if path.is_file() and path.suffix.lower() in _STORED_ATTACHMENT_EXTS and path.stem not in referenced:
@@ -379,8 +450,27 @@ def _public_attachment(a: dict[str, Any]) -> dict[str, Any]:
 
 def public_view(message: dict[str, Any]) -> dict[str, Any]:
     """Copy of a message without the attachment texts/data (lighter for the interface)."""
-    if not message.get("attachments"):
-        return message
-    light = dict(message)
-    light["attachments"] = [_public_attachment(a) for a in message["attachments"]]
-    return light
+    out = message
+    if out.get("attachments"):
+        out = {**out, "attachments": [_public_attachment(a) for a in out["attachments"]]}
+    branches = out.get("branches")
+    if isinstance(branches, list) and branches:
+        new_branches = []
+        changed = False
+        for branch in branches:
+            if not isinstance(branch, dict):
+                new_branches.append(branch)
+                continue
+            new_branch = branch
+            if branch.get("attachments"):
+                new_branch = {**new_branch, "attachments": [_public_attachment(a) for a in branch["attachments"]]}
+                changed = True
+            if isinstance(new_branch.get("response"), dict):
+                new_response = public_view(new_branch["response"])
+                if new_response is not new_branch["response"]:
+                    new_branch = {**new_branch, "response": new_response}
+                    changed = True
+            new_branches.append(new_branch)
+        if changed:
+            out = {**out, "branches": new_branches}
+    return out

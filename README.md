@@ -17,14 +17,15 @@ Une application simple et modulaire pour utiliser des modèles d'IA **locaux** (
 - `secret_store.py` — Chiffrement Windows (DPAPI) des clés API enregistrées
 - `doc_reader.py` / `attachments.py` — Lecture des documents et pièces jointes (texte et images)
 - `memory_store.py` — Mémoire à long terme (`data/memory.json`)
-- `backup.py` — Export / restauration des données utilisateur (archive `.zip` dans `data/sauvegardes/`)
+- `backup.py` — Export / restauration des données utilisateur (archive `.zip` dans `data/sauvegardes/`, sauvegardes automatiques avant mise à jour et restauration)
+- `journal.py` — Journal des actions de l'agent (`data/agent_journal.json`) avec annulation des actions annulables
 - `static/` — Interface web basique (HTML / CSS / JS sans build)
 - `installer/BaubLLM.iss` — Script Inno Setup de l'installateur Windows (installation par utilisateur, désinstallateur)
 - `build_exe.ps1` / `build_installer.ps1` — Construction de `BaubLLM.exe` et de l'installateur `dist\BaubLLM-Setup-<version>.exe`
 - `workspace_agent/` — Dossier sécurisé dans lequel l'agent peut lire/écrire des fichiers
 - `models_locaux/` — Modèles GGUF téléchargés
 - `tests/` — Tests automatiques (`python -m pytest`)
-- `data/` — Configuration, conversations (les textes et images des pièces jointes sont stockés à part dans `data/attachments/`), statistiques d'usage (`data/usage_stats.json`) et journal `baub.log`
+- `data/` — Configuration, conversations (les textes et images des pièces jointes sont stockés à part dans `data/attachments/`), statistiques d'usage (`data/usage_stats.json`), journal de l'agent (`data/agent_journal.json`) et journal `baub.log`
 
 ## Télécharger et installer (Windows)
 
@@ -82,7 +83,7 @@ Cliquez ensuite sur **Recharger** dans l'onglet **Plugins** de l'interface.
 
 - Le serveur écoute uniquement sur `127.0.0.1` et refuse les requêtes dont l'hôte ou l'origine ne sont pas locaux (variable `BAUB_ALLOWED_HOSTS` pour ajouter des hôtes autorisés).
 - Un plugin désactivé n'est jamais exécuté ; un plugin activé a accès à tout votre PC : n'activez que des plugins de confiance.
-- Les outils marqués `"dangerous": True` dans leur plugin (écriture de fichier, lecture web, suppression de note) demandent une confirmation dans le chat avant de s'exécuter. Chaque plugin dispose de sa propre permission dans **Plugins** : **Demander** (confirmation pour les outils sensibles), **Autoriser sans confirmation** ou **Bloquer** (outils masqués et refusés). Le réglage global de **Tâches & Réglages** sert de valeur par défaut aux plugins sans permission explicite. Ajoutez `"dangerous": True` à tout outil de plugin sensible.
+- Les outils marqués `"dangerous": True` dans leur plugin (écriture de fichier, lecture web, suppression de note) demandent une confirmation dans le chat avant de s'exécuter. Chaque plugin et chaque outil disposent de leur propre permission dans **Plugins** : **Demander** (confirmation pour les outils sensibles), **Autoriser sans confirmation** ou **Bloquer** (outils masqués et refusés). La permission d'un outil est prioritaire sur celle de son plugin, elle-même prioritaire sur le réglage global de **Tâches & Réglages**. Les actions annulables (écriture de fichier, notes, mémoire) sont consultables et annulables depuis le **Journal des actions de l'agent**. Ajoutez `"dangerous": True` à tout outil de plugin sensible.
 - Les arguments des outils sont vérifiés (champs obligatoires, types), chaque outil a un délai maximum de 30 s et ses résultats sont limités à 8000 caractères.
 - Les clés API enregistrées (`models.json`, `brave_api_key` dans `config.json`) sont chiffrées avec Windows DPAPI : illisibles pour un autre compte Windows ou sur un autre PC. Les anciennes clés en clair restent lisibles et sont chiffrées au prochain enregistrement des réglages.
 - La vérification des mises à jour (au démarrage) envoie une requête à l'API GitHub (`api.github.com`) sans aucune donnée personnelle ; elle peut être désactivée dans **Tâches & Réglages** (case « Vérifier au démarrage si une nouvelle version est disponible »).
@@ -115,8 +116,8 @@ Prérequis : [Inno Setup](https://jrsoftware.org/isdl.php) 6 ou 7 (`ISCC.exe` da
 Pousser un tag de version déclenche `.github/workflows/release.yml` : construction de `BaubLLM.exe` (tests + PyInstaller, moteur GGUF compilé en AVX2 avec repli sur la roue officielle), compilation de l'installateur Inno Setup, puis création de la release GitHub avec le fichier unique `BaubLLM-Setup-<version>.exe` :
 
 ```powershell
-git tag v1.6.0
-git push origin v1.6.0
+git tag v1.9.0
+git push origin v1.9.0
 ```
 
 ## Vérifier la compatibilité avant de télécharger un modèle
@@ -142,6 +143,14 @@ Sur ce PC (Ryzen 5 7430U), la roue officielle `llama-cpp-python 0.3.38` pour Win
 ```
 
 En cas d'échec de chargement d'un modèle GGUF, le message d'erreur affiché dans le chat inclut automatiquement le diagnostic du fichier (en-tête GGUF lu localement : architecture, nombre de couches, quantification, fichier incomplet ou module MTP, compatibilité avec le moteur installé, RAM et disque).
+
+## Nouveautés de la version 1.9
+
+- **Comparateur côte à côte** : le bouton **Comparer** (barre supérieure ou menu **⋯**) envoie la même question à deux modèles différents en parallèle, avec streaming des réponses, étapes d'agent et consommation. Le bouton **Arrêter** interrompt les deux générations, et **Garder cette réponse** enregistre la réponse choisie dans la discussion active (ou une nouvelle discussion).
+- **Variantes et branches** : **Régénérer** conserve les réponses précédentes sous forme de variantes navigables (`‹ 1/2 ›`) ; **Modifier** un message utilisateur crée une branche avec sa propre réponse et ses pièces jointes. On bascule entre branches ou variantes sans rien perdre, et les exports incluent les versions alternatives.
+- **Permissions par outil et journal de l'agent** : dans **Plugins**, chaque outil dispose de sa propre permission (**Hériter du plugin**, **Demander**, **Autoriser** ou **Bloquer**), prioritaire sur celle du plugin puis sur le réglage global ; les badges **sensible** et **annulable** ainsi que la permission effective sont affichés. Le **Journal des actions de l'agent** conserve les 200 dernières actions d'outils (arguments, résultat, statut) : les écritures de fichiers, modifications de notes et de mémoire peuvent y être annulées en un clic.
+- **Sauvegardes automatiques** : une sauvegarde `.zip` est créée automatiquement au démarrage avant chaque changement de version de l'application, et une copie de sécurité de l'état courant est créée avant chaque restauration. Le journal de l'agent est inclus dans les archives.
+- **Filtres et exports enrichis** : la barre latérale filtre les discussions par date (**Aujourd'hui**, **7 derniers jours**, **30 derniers jours**) et par modèle utilisé, en combinaison avec la recherche. L'export **Markdown (.md)** inclut les métadonnées, dates, modèles, pièces jointes, étapes d'agent et versions alternatives ; **Exporter en PDF** ouvre une version HTML imprimable (impression du navigateur), et **Exporter en JSON** fournit la discussion complète.
 
 ## Nouveautés de la version 1.8
 

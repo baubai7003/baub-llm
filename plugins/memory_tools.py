@@ -40,6 +40,20 @@ def forget(arguments: dict[str, Any]) -> str:
     return f"Aucun souvenir avec l'id '{item_id}'."
 
 
+def snapshot_memory(arguments: dict[str, Any]) -> dict[str, Any]:
+    return {"items": memory_store.list_items()}
+
+
+def undo_memory(snapshot: Any) -> str:
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("items"), list):
+        return "Erreur : instantané d'annulation invalide."
+    try:
+        memory_store.replace_items(snapshot["items"])
+    except memory_store.MemoryStoreError as exc:
+        return f"Erreur : {exc}"
+    return "Mémoire restaurée dans son état précédent."
+
+
 TOOLS = [
     {
         "name": "remember",
@@ -54,6 +68,8 @@ TOOLS = [
             "required": ["text"],
         },
         "handler": remember,
+        "snapshot": snapshot_memory,
+        "undo": undo_memory,
     },
     {
         "name": "recall",
@@ -74,5 +90,7 @@ TOOLS = [
             "required": ["id"],
         },
         "handler": forget,
+        "snapshot": snapshot_memory,
+        "undo": undo_memory,
     },
 ]

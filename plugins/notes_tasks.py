@@ -78,6 +78,17 @@ def delete_note(arguments: dict[str, Any]) -> str:
     return f"Note (id={note_id}) supprimée."
 
 
+def snapshot_notes(arguments: dict[str, Any]) -> dict[str, Any]:
+    return {"notes": _load_notes()}
+
+
+def undo_notes(snapshot: Any) -> str:
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("notes"), list):
+        return "Erreur : instantané d'annulation invalide."
+    _save_notes(snapshot["notes"])
+    return "Notes et tâches restaurées dans leur état précédent."
+
+
 TOOLS = [
     {
         "name": "add_note",
@@ -91,6 +102,8 @@ TOOLS = [
             "required": ["title"],
         },
         "handler": add_note,
+        "snapshot": snapshot_notes,
+        "undo": undo_notes,
     },
     {
         "name": "list_notes",
@@ -109,6 +122,8 @@ TOOLS = [
             "required": ["id"],
         },
         "handler": complete_note,
+        "snapshot": snapshot_notes,
+        "undo": undo_notes,
     },
     {
         "name": "delete_note",
@@ -122,5 +137,7 @@ TOOLS = [
             "required": ["id"],
         },
         "handler": delete_note,
+        "snapshot": snapshot_notes,
+        "undo": undo_notes,
     },
 ]

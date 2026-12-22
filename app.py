@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import copy
+import html
 import json
 import logging
 import logging.handlers
@@ -21,12 +24,13 @@ from urllib.parse import urlparse
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 import attachments
 import backup
+import journal
 import memory_store
 import model_compat
 import storage
@@ -94,13 +98,21 @@ def setup_logging() -> None:
 async def lifespan(_app: FastAPI):
     storage.ensure_dirs()
     setup_logging()
+    try:
+        raw_conversations = storage.read_json(storage.CONVERSATIONS_FILE, [])
+        had_data = isinstance(raw_conversations, list) and len(raw_conversations) > 0
+        auto_backup = backup.ensure_version_backup(app.version, had_data=had_data)
+        if auto_backup:
+            log.info("Sauvegarde automatique avant mise à jour : %s", auto_backup["filename"])
+    except Exception:  # noqa: BLE001 - la sauvegarde ne doit jamais empêcher le démarrage
+        log.exception("Sauvegarde automatique de mise à jour impossible")
     download_manager.reconcile_partial_downloads()
     plugin_manager.reload()
     yield
     await close_http_client()
 
 
-app = FastAPI(title="Baub LLM", version="1.8.0", lifespan=lifespan)
+app = FastAPI(title="Baub LLM", version="1.9.0", lifespan=lifespan)
 
 
 def _hostname(value: str) -> str:
@@ -216,6 +228,8 @@ class PreparedChat:
     # Regenerate / edit: replaces the conversation's messages once the new reply succeeds.
     # Nothing is written to disk before that, so a provider failure leaves the history intact.
     replace_messages: list[dict[str, Any]] | None = None
+    # Regenerate: previous assistant variants are kept so the user can switch between them.
+    regenerate_variants: list[dict[str, Any]] | None = None
 
 
 @dataclass
@@ -239,6 +253,118 @@ def _cancel_active_runs(run_id: str | None = None, conversation_id: str | None =
             active.task.cancel()
             cancelled.append(key)
     return cancelled
+
+
+def _active_index(message: dict[str, Any], key: str, count: int) -> int:
+    try:
+        index = int(message.get(key))
+    except (TypeError, ValueError):
+        index = 0
+    return index if 0 <= index < count else max(0, count - 1)
+
+
+def _assistant_variant(message: dict[str, Any]) -> dict[str, Any]:
+    variant: dict[str, Any] = {
+        "content": str(message.get("content", "")),
+        "steps": copy.deepcopy(list(message.get("steps") or [])),
+        "model_name": str(message.get("model_name") or ""),
+    }
+    if message.get("usage"):
+        variant["usage"] = copy.deepcopy(message["usage"])
+    if message.get("interrupted"):
+        variant["interrupted"] = True
+    if message.get("created_at"):
+        variant["created_at"] = message["created_at"]
+    return variant
+
+
+def _assistant_variants(message: dict[str, Any]) -> list[dict[str, Any]]:
+    raw = message.get("variants")
+    variants: list[dict[str, Any]] = []
+    if isinstance(raw, list):
+        for entry in raw:
+            if not isinstance(entry, dict):
+                continue
+            item: dict[str, Any] = {
+                "content": str(entry.get("content", "")),
+                "steps": copy.deepcopy(list(entry.get("steps") or [])),
+                "model_name": str(entry.get("model_name") or message.get("model_name") or ""),
+            }
+            if entry.get("usage"):
+                item["usage"] = copy.deepcopy(entry["usage"])
+            if entry.get("interrupted"):
+                item["interrupted"] = True
+            if entry.get("created_at"):
+                item["created_at"] = entry["created_at"]
+            variants.append(item)
+    if not variants:
+        variants.append(_assistant_variant(message))
+    return variants
+
+
+def _apply_assistant_variant(message: dict[str, Any], variant: dict[str, Any]) -> dict[str, Any]:
+    out = dict(message)
+    for key in ("content", "steps", "model_name", "usage", "interrupted", "created_at"):
+        out.pop(key, None)
+    out.update(copy.deepcopy(variant))
+    return out
+
+
+def _merge_regenerated_variants(old_variants: list[dict[str, Any]], assistant_msg: dict[str, Any]) -> dict[str, Any]:
+    new_variant = _assistant_variant(assistant_msg)
+    all_variants = [*copy.deepcopy(old_variants), new_variant]
+    merged = _apply_assistant_variant(assistant_msg, new_variant)
+    merged["variants"] = all_variants
+    merged["active_variant"] = len(all_variants) - 1
+    return merged
+
+
+def _user_branches(message: dict[str, Any]) -> list[dict[str, Any]]:
+    raw = message.get("branches")
+    branches: list[dict[str, Any]] = []
+    if isinstance(raw, list):
+        for entry in raw:
+            if not isinstance(entry, dict):
+                continue
+            response = entry.get("response")
+            branches.append(
+                {
+                    "content": str(entry.get("content", "")),
+                    "attachments": copy.deepcopy(list(entry.get("attachments") or [])),
+                    "response": copy.deepcopy(response) if isinstance(response, dict) else None,
+                }
+            )
+    if branches:
+        return branches
+    return [
+        {
+            "content": str(message.get("content", "")),
+            "attachments": copy.deepcopy(list(message.get("attachments") or [])),
+            "response": None,
+        }
+    ]
+
+
+def _sync_branch_response(messages: list[dict[str, Any]]) -> None:
+    """Keep the active user branch's stored response in sync with the following assistant message."""
+    if len(messages) < 2:
+        return
+    if messages[-1].get("role") != "assistant" or messages[-2].get("role") != "user":
+        return
+    user_msg = dict(messages[-2])
+    if not isinstance(user_msg.get("branches"), list) or not user_msg["branches"]:
+        return
+    branches = _user_branches(user_msg)
+    active = _active_index(user_msg, "active_branch", len(branches))
+    branches[active] = {
+        **branches[active],
+        "content": str(user_msg.get("content", "")),
+        "attachments": copy.deepcopy(list(user_msg.get("attachments") or [])),
+        "response": copy.deepcopy(messages[-1]),
+    }
+    user_msg["branches"] = branches
+    user_msg["active_branch"] = active
+    messages[-2] = user_msg
 
 
 async def _prepare_chat_context(req: ChatRequest) -> PreparedChat:
@@ -279,11 +405,14 @@ async def _prepare_chat_context(req: ChatRequest) -> PreparedChat:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     replace_messages: list[dict[str, Any]] | None = None
+    regenerate_variants: list[dict[str, Any]] | None = None
 
     if req.regenerate:
         msgs = conv["messages"] if conv else []
         if len(msgs) < 2 or msgs[-1].get("role") != "assistant" or msgs[-2].get("role") != "user":
             raise HTTPException(status_code=400, detail="Rien à régénérer dans cette discussion.")
+        old_assistant = msgs[-1]
+        regenerate_variants = _assistant_variants(old_assistant)
         replace_messages = list(msgs[:-1])
         user_msg = msgs[-2]
         history_before = list(msgs[:-2])
@@ -293,12 +422,33 @@ async def _prepare_chat_context(req: ChatRequest) -> PreparedChat:
             raise HTTPException(status_code=400, detail="Ce message ne peut pas être modifié.")
         if not typed:
             raise HTTPException(status_code=400, detail="Le message est vide.")
-        kept = list(msgs[req.edit_index].get("attachments") or [])
+        old_user = msgs[req.edit_index]
+        kept = list(old_user.get("attachments") or [])
+        branches = _user_branches(old_user)
+        active = _active_index(old_user, "active_branch", len(branches))
+        next_assistant = (
+            msgs[req.edit_index + 1]
+            if req.edit_index + 1 < len(msgs) and msgs[req.edit_index + 1].get("role") == "assistant"
+            else None
+        )
+        branches[active] = {
+            "content": str(old_user.get("content", "")),
+            "attachments": copy.deepcopy(kept),
+            "response": copy.deepcopy(next_assistant) if isinstance(next_assistant, dict) else None,
+        }
+        new_attachments = kept + new_files
+        branches.append({"content": typed, "attachments": copy.deepcopy(new_attachments), "response": None})
         replace_messages = list(msgs[: req.edit_index])
         history_before = list(msgs[: req.edit_index])
-        user_msg = {"role": "user", "content": typed}
-        if kept or new_files:
-            user_msg["attachments"] = kept + new_files
+        user_msg = {
+            "role": "user",
+            "content": typed,
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+            "branches": branches,
+            "active_branch": len(branches) - 1,
+        }
+        if new_attachments:
+            user_msg["attachments"] = new_attachments
         replace_messages.append(user_msg)
     else:
         if not typed and not new_files:
@@ -317,7 +467,7 @@ async def _prepare_chat_context(req: ChatRequest) -> PreparedChat:
         elif not conv["messages"] and conv.get("title") in ("Nouvelle discussion", "Première discussion"):
             conv["title"] = typed[:42] + ("..." if len(typed) > 42 else "")
         history_before = list(conv["messages"])
-        user_msg = {"role": "user", "content": typed}
+        user_msg = {"role": "user", "content": typed, "created_at": datetime.now().isoformat(timespec="seconds")}
         if new_files:
             user_msg["attachments"] = new_files
         conv["messages"].append(user_msg)
@@ -332,6 +482,7 @@ async def _prepare_chat_context(req: ChatRequest) -> PreparedChat:
         user_text=attachments.model_text(user_msg),
         user_images=attachments.model_images(user_msg),
         replace_messages=replace_messages,
+        regenerate_variants=regenerate_variants,
     )
 
 
@@ -347,9 +498,13 @@ def _save_assistant_reply(prepared: PreparedChat, assistant_msg: dict[str, Any])
     if conv is None:
         return None
     if prepared.replace_messages is not None:
-        conv["messages"] = [*prepared.replace_messages, assistant_msg]
+        if prepared.regenerate_variants is not None:
+            assistant_msg = _merge_regenerated_variants(prepared.regenerate_variants, assistant_msg)
+        messages = [*copy.deepcopy(prepared.replace_messages), assistant_msg]
     else:
-        conv["messages"].append(assistant_msg)
+        messages = [*conv["messages"], assistant_msg]
+    _sync_branch_response(messages)
+    conv["messages"] = messages
     storage.save_conversations(conversations)
     return conv
 
@@ -366,6 +521,7 @@ def _assistant_message(
         "content": reply,
         "steps": steps,
         "model_name": prepared.model_cfg.get("name", prepared.model_cfg["id"]),
+        "created_at": datetime.now().isoformat(timespec="seconds"),
         **extra,
     }
     if usage:
@@ -373,10 +529,9 @@ def _assistant_message(
     return msg
 
 
-def _record_usage(prepared: PreparedChat, usage: dict[str, Any] | None) -> None:
+def _record_usage_for_model(model_cfg: dict[str, Any], usage: dict[str, Any] | None) -> None:
     if not usage:
         return
-    model_cfg = prepared.model_cfg
     try:
         storage.append_usage_entry(
             {
@@ -395,6 +550,10 @@ def _record_usage(prepared: PreparedChat, usage: dict[str, Any] | None) -> None:
         log.exception("Statistiques d'usage non enregistrées")
 
 
+def _record_usage(prepared: PreparedChat, usage: dict[str, Any] | None) -> None:
+    _record_usage_for_model(prepared.model_cfg, usage)
+
+
 def _agent_kwargs(prepared: PreparedChat, req: ChatRequest) -> dict[str, Any]:
     config, model_cfg = prepared.config, prepared.model_cfg
     return {
@@ -408,6 +567,8 @@ def _agent_kwargs(prepared: PreparedChat, req: ChatRequest) -> dict[str, Any]:
         "max_history_chars": int(config.get("max_context_chars", 24000)),
         "confirm_dangerous": bool(config.get("confirm_dangerous_tools", True)),
         "plugin_permissions": dict(config.get("plugin_permissions") or {}),
+        "tool_permissions": dict(config.get("tool_permissions") or {}),
+        "conversation_id": prepared.conv_id,
         "user_images": prepared.user_images or [],
     }
 
@@ -439,6 +600,29 @@ class ChatRequest(BaseModel):
     regenerate: bool = False  # redo the last answer
     edit_index: int | None = None  # replace the user message at this index and redo everything after it
     run_id: str | None = None  # used to cancel this run from the interface
+
+
+class CompareRequest(BaseModel):
+    message: str = ""
+    model_a_id: str | None = None
+    model_b_id: str | None = None
+    conversation_id: str | None = None
+    use_agent: bool = False
+    run_id: str | None = None
+
+
+class CompareKeepPayload(BaseModel):
+    conversation_id: str | None = None
+    message: str = ""
+    model_id: str | None = None
+    model_name: str = ""
+    reply: str = ""
+    steps: list[dict[str, Any]] = Field(default_factory=list)
+    usage: dict[str, Any] | None = None
+
+
+class MessageVariantPayload(BaseModel):
+    variant_index: int
 
 
 class ProfilePayload(BaseModel):
@@ -517,6 +701,7 @@ class ConfigPayload(BaseModel):
     max_context_chars: int | None = Field(default=None, ge=2000, le=400000)
     confirm_dangerous_tools: bool | None = None
     plugin_permissions: dict[str, Literal["ask", "allow", "block"]] | None = None
+    tool_permissions: dict[str, Literal["ask", "allow", "block"]] | None = None
     active_profile_id: str | None = None
     memory_enabled: bool | None = None
     gguf_context_size: int | None = Field(default=None, ge=512, le=131072)
@@ -747,39 +932,538 @@ async def api_chat_cancel(payload: CancelPayload) -> dict[str, Any]:
     return {"cancelled": len(cancelled), "run_ids": cancelled}
 
 
+def _pick_compare_model(models: list[dict[str, Any]], model_id: str | None, fallback_active: str | None = None):
+    target = model_id or fallback_active
+    if target:
+        return next((m for m in models if m.get("id") == target), None)
+    return None
+
+
+async def _compare_stream_events(
+    config: dict[str, Any],
+    model_a: dict[str, Any],
+    model_b: dict[str, Any],
+    history: list[dict[str, Any]],
+    req: CompareRequest,
+    conversation_id: str | None,
+) -> AsyncIterator[str]:
+    run_id = (req.run_id or "").strip()[:64] or uuid.uuid4().hex
+    current_task = asyncio.current_task()
+    if current_task is not None:
+        _ACTIVE_RUNS[run_id] = _ActiveRun(task=current_task, conversation_id=conversation_id)
+    queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+
+    async def run_slot(slot: str, model_cfg: dict[str, Any]) -> None:
+        kwargs = {
+            "model_cfg": model_cfg,
+            "history": copy.deepcopy(history),
+            "user_message": req.message.strip(),
+            "system_prompt": _system_prompt_for_chat(config, model_cfg, req.message.strip(), req.use_agent),
+            "use_agent": req.use_agent,
+            "max_steps": int(config.get("max_agent_steps", 6)),
+            "temperature": float(config.get("temperature", 0.7)),
+            "max_history_chars": int(config.get("max_context_chars", 24000)),
+            "confirm_dangerous": bool(config.get("confirm_dangerous_tools", True)),
+            "plugin_permissions": dict(config.get("plugin_permissions") or {}),
+            "tool_permissions": dict(config.get("tool_permissions") or {}),
+            "conversation_id": None,
+        }
+        try:
+            async for event in run_agent_stream(**kwargs):
+                kind = event.get("type")
+                if kind == "token":
+                    await queue.put({"type": "token", "slot": slot, "content": event.get("content", "")})
+                elif kind in ("step_start", "step", "confirm"):
+                    forwarded = dict(event)
+                    forwarded["slot"] = slot
+                    await queue.put(forwarded)
+                elif kind == "done":
+                    _record_usage_for_model(model_cfg, event.get("usage"))
+                    await queue.put(
+                        {
+                            "type": "done",
+                            "slot": slot,
+                            "content": event.get("reply", ""),
+                            "steps": event.get("steps", []),
+                            "usage": event.get("usage"),
+                            "model_id": model_cfg.get("id", ""),
+                            "model_name": model_cfg.get("name", model_cfg.get("id", "")),
+                        }
+                    )
+        except asyncio.CancelledError:
+            raise
+        except ProviderError as exc:
+            await queue.put({"type": "error", "slot": slot, "detail": str(exc)})
+        except Exception as exc:  # noqa: BLE001 - une erreur d'un modèle ne doit pas couper l'autre
+            log.exception("Erreur interne du comparateur (%s)", slot)
+            await queue.put({"type": "error", "slot": slot, "detail": f"Erreur interne : {exc}"})
+        finally:
+            with contextlib.suppress(Exception):
+                await queue.put({"type": "slot_end", "slot": slot})
+
+    tasks = [
+        asyncio.create_task(run_slot("a", model_a)),
+        asyncio.create_task(run_slot("b", model_b)),
+    ]
+    try:
+        init_payload = {
+            "type": "init",
+            "run_id": run_id,
+            "models": {
+                "a": {"id": model_a["id"], "name": model_a.get("name", model_a["id"])},
+                "b": {"id": model_b["id"], "name": model_b.get("name", model_b["id"])},
+            },
+        }
+        yield f"data: {json.dumps(init_payload, ensure_ascii=False)}\n\n"
+        ended: set[str] = set()
+        while len(ended) < 2:
+            event = await queue.get()
+            if event["type"] == "slot_end":
+                ended.add(event["slot"])
+            yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+        yield f"data: {json.dumps({'type': 'finished', 'run_id': run_id}, ensure_ascii=False)}\n\n"
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        with contextlib.suppress(BaseException):
+            await asyncio.gather(*tasks, return_exceptions=True)
+        if current_task is not None and (_ACTIVE_RUNS.get(run_id) is None or _ACTIVE_RUNS[run_id].task is current_task):
+            _ACTIVE_RUNS.pop(run_id, None)
+
+
+@app.post("/api/compare/stream")
+async def api_compare_stream(req: CompareRequest) -> StreamingResponse:
+    message = req.message.strip()
+    if not message:
+        raise HTTPException(status_code=400, detail="Le message est vide.")
+    config = storage.get_config()
+    models = storage.get_models()
+    model_a = _pick_compare_model(models, req.model_a_id, config.get("active_model_id"))
+    if not model_a:
+        raise HTTPException(status_code=404, detail="Premier modèle introuvable.")
+    model_b = _pick_compare_model(models, req.model_b_id)
+    if req.model_b_id and not model_b:
+        raise HTTPException(status_code=404, detail="Second modèle introuvable.")
+    if not req.model_b_id:
+        model_b = next((m for m in models if m.get("id") != model_a.get("id")), None)
+        if not model_b:
+            raise HTTPException(status_code=400, detail="Ajoutez un second modèle pour lancer une comparaison.")
+    if model_b.get("id") == model_a.get("id"):
+        raise HTTPException(status_code=400, detail="Choisissez deux modèles différents pour la comparaison.")
+    await refresh_context_limit(model_a)
+    await refresh_context_limit(model_b)
+    conversation = None
+    if req.conversation_id:
+        conversation = next((c for c in storage.get_conversations() if c["id"] == req.conversation_id), None)
+        if conversation is None:
+            raise HTTPException(status_code=404, detail="Discussion introuvable.")
+    history = list(conversation.get("messages") or []) if conversation else []
+    req = req.model_copy(update={"message": message})
+    return StreamingResponse(
+        _compare_stream_events(config, model_a, model_b, history, req, req.conversation_id),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/api/compare/keep")
+def api_compare_keep(payload: CompareKeepPayload) -> dict[str, Any]:
+    message = payload.message.strip()
+    reply = str(payload.reply or "")
+    if not message:
+        raise HTTPException(status_code=400, detail="Le message est vide.")
+    if not reply.strip():
+        raise HTTPException(status_code=400, detail="La réponse à conserver est vide.")
+    conversations = storage.get_conversations()
+    conv = None
+    if payload.conversation_id:
+        conv = next((c for c in conversations if c["id"] == payload.conversation_id), None)
+    if conv is None:
+        title = message[:42] + ("..." if len(message) > 42 else "")
+        storage.create_conversation(title)
+        conversations = storage.get_conversations()
+        conv = conversations[0]
+    elif not conv["messages"] and conv.get("title") in ("Nouvelle discussion", "Première discussion"):
+        conv["title"] = message[:42] + ("..." if len(message) > 42 else "")
+    model_cfg = next((m for m in storage.get_models() if payload.model_id and m.get("id") == payload.model_id), None)
+    model_name = (
+        payload.model_name.strip()
+        or (model_cfg.get("name") if model_cfg else "")
+        or (payload.model_id or "Assistant")
+    )
+    conv["messages"].append(
+        {"role": "user", "content": message, "created_at": datetime.now().isoformat(timespec="seconds")}
+    )
+    assistant_msg: dict[str, Any] = {
+        "role": "assistant",
+        "content": reply,
+        "steps": copy.deepcopy(payload.steps or []),
+        "model_name": model_name,
+        "created_at": datetime.now().isoformat(timespec="seconds"),
+    }
+    if payload.usage:
+        assistant_msg["usage"] = copy.deepcopy(payload.usage)
+    conv["messages"].append(assistant_msg)
+    storage.save_conversations(conversations)
+    return {"conversation": _public_conversation(conv), "conversations": _public_conversations(conversations)}
+
+
+@app.get("/api/journal")
+def api_journal_list() -> dict[str, Any]:
+    return {"entries": journal.list_entries(), "max_entries": journal.MAX_ENTRIES}
+
+
+@app.delete("/api/journal")
+def api_journal_clear() -> dict[str, Any]:
+    journal.clear_entries()
+    return {"entries": []}
+
+
+@app.post("/api/journal/{entry_id}/undo")
+async def api_journal_undo(entry_id: str) -> dict[str, Any]:
+    entry = journal.find_entry(entry_id, include_private=True)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Action introuvable dans le journal.")
+    if entry.get("undone"):
+        raise HTTPException(status_code=409, detail="Cette action a déjà été annulée.")
+    if not entry.get("undoable") or "_snapshot" not in entry:
+        raise HTTPException(status_code=400, detail="Cette action ne peut pas être annulée.")
+    result = await plugin_manager.undo_tool_async(str(entry.get("tool") or ""), entry.get("_snapshot"))
+    if result.strip().lower().startswith("erreur"):
+        raise HTTPException(status_code=400, detail=result)
+    updated = journal.mark_undone(entry_id, result)
+    return {"entry": updated, "entries": journal.list_entries(), "result": result}
+
+
 @app.post("/api/conversations")
 def api_new_conversation() -> dict[str, Any]:
     conv = storage.create_conversation("Nouvelle discussion")
     return {"conversation": conv, "conversations": _public_conversations(storage.get_conversations())}
 
 
+def _export_message_models(conv: dict[str, Any]) -> list[str]:
+    names: list[str] = []
+    for msg in conv.get("messages") or []:
+        if msg.get("role") != "assistant":
+            continue
+        name = str(msg.get("model_name") or "").strip()
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def _export_usage_text(usage: Any) -> str:
+    if not isinstance(usage, dict):
+        return ""
+    parts = [f"{key}={value}" for key, value in usage.items() if isinstance(value, (int, float))]
+    return ", ".join(parts)
+
+
+def _export_markdown(conv: dict[str, Any], exported_at: str) -> str:
+    messages = conv.get("messages") or []
+    lines = [f"# {conv.get('title', 'Discussion')}", "", f"- **Créée le** : {conv.get('created_at', '?')}"]
+    lines.append(f"- **Exportée le** : {exported_at}")
+    lines.append(f"- **Messages** : {len(messages)}")
+    models = _export_message_models(conv)
+    if models:
+        lines.append(f"- **Modèles utilisés** : {', '.join(models)}")
+    flags = []
+    if conv.get("pinned"):
+        flags.append("épinglée")
+    if conv.get("archived"):
+        flags.append("archivée")
+    if flags:
+        lines.append(f"- **Statut** : {', '.join(flags)}")
+    lines += ["", "---", ""]
+    for msg in messages:
+        who = "Vous" if msg.get("role") == "user" else f"Assistant ({msg.get('model_name', 'modèle')})"
+        lines.append(f"## {who}")
+        lines.append("")
+        stamp = msg.get("created_at")
+        if stamp:
+            lines.append(f"*{stamp}*")
+            lines.append("")
+        lines.append(str(msg.get("content", "")))
+        for att in msg.get("attachments") or []:
+            label = "Image jointe" if att.get("kind") == "image" else "Pièce jointe"
+            lines.append("")
+            lines.append(f"> {label} : {att.get('name', 'fichier')}")
+        usage_text = _export_usage_text(msg.get("usage"))
+        if usage_text:
+            lines += ["", f"> Consommation : {usage_text}"]
+        for att in msg.get("attachments") or []:
+            if att.get("kind") == "image" and att.get("id"):
+                lines += ["", f"![{att.get('name', 'image')}](/api/attachments/{att.get('id')}/image)"]
+        steps = msg.get("steps") or []
+        if steps:
+            lines += ["", "<details>", f"<summary>Actions de l'agent ({len(steps)})</summary>", ""]
+            for number, step in enumerate(steps, 1):
+                status = step.get("status", "")
+                lines.append(f"{number}. **{step.get('tool', 'outil')}** ({status})")
+                args = step.get("arguments")
+                if args:
+                    lines.append(f"   - Arguments : `{json.dumps(args, ensure_ascii=False)}`")
+                result = str(step.get("result", "")).replace("\r\n", "\n").replace("\n", " ")
+                lines.append(f"   - Résultat : {result[:1200]}")
+            lines += ["", "</details>"]
+        branches = msg.get("branches") if msg.get("role") == "user" else None
+        if isinstance(branches, list) and len(branches) > 1:
+            active = _active_index(msg, "active_branch", len(branches))
+            lines += ["", "<details>", f"<summary>Autres branches ({len(branches) - 1})</summary>", ""]
+            for index, branch in enumerate(branches):
+                if index == active or not isinstance(branch, dict):
+                    continue
+                lines.append(f"### Branche {index + 1}")
+                lines.append("")
+                lines.append(str(branch.get("content", "")))
+                for att in branch.get("attachments") or []:
+                    lines.append("")
+                    lines.append(f"> Pièce jointe : {att.get('name', 'fichier')}")
+                response = branch.get("response")
+                if isinstance(response, dict):
+                    lines += ["", f"**Réponse ({response.get('model_name', 'modèle')})** :", ""]
+                    lines.append(str(response.get("content", "")))
+                lines.append("")
+            lines += ["</details>"]
+        variants = msg.get("variants") if msg.get("role") == "assistant" else None
+        if isinstance(variants, list) and len(variants) > 1:
+            active_variant = _active_index(msg, "active_variant", len(variants))
+            lines += ["", "<details>", f"<summary>Autres variantes ({len(variants) - 1})</summary>", ""]
+            for index, variant in enumerate(variants):
+                if index == active_variant or not isinstance(variant, dict):
+                    continue
+                lines.append(f"### Variante {index + 1} — {variant.get('model_name', 'modèle')}")
+                lines.append("")
+                lines.append(str(variant.get("content", "")))
+                lines.append("")
+            lines += ["</details>"]
+        lines.append("")
+    return "\n".join(lines)
+
+
+def _html_export_content(text: Any) -> str:
+    return html.escape(str(text or ""), quote=True)
+
+
+def _html_export_attachments(attachments_list: list[dict[str, Any]]) -> str:
+    if not attachments_list:
+        return ""
+    items = []
+    for att in attachments_list:
+        label = "Image" if att.get("kind") == "image" else "Fichier"
+        items.append(f"<li>{label} : {_html_export_content(att.get('name', 'fichier'))}</li>")
+    return "<ul class=\"attachments\">" + "".join(items) + "</ul>"
+
+
+def _html_export_steps(steps: list[dict[str, Any]]) -> str:
+    if not steps:
+        return ""
+    blocks = []
+    for number, step in enumerate(steps, 1):
+        title = f"{number}. {_html_export_content(step.get('tool', 'outil'))}"
+        status = _html_export_content(step.get("status", ""))
+        args = step.get("arguments")
+        args_html = ""
+        if args:
+            args_html = (
+                "<div class=\"tool-args\"><strong>Arguments</strong><pre>"
+                + html.escape(json.dumps(args, ensure_ascii=False, indent=2), quote=True)
+                + "</pre></div>"
+            )
+        result = (
+            "<div class=\"tool-result\"><strong>Résultat</strong><pre>"
+            + _html_export_content(step.get("result", ""))
+            + "</pre></div>"
+        )
+        blocks.append(f"<li><details><summary>{title} <span class=\"status\">{status}</span></summary>{args_html}{result}</details></li>")
+    return (
+        "<details class=\"steps\"><summary>Actions de l'agent (" + str(len(steps)) + ")</summary><ol>"
+        + "".join(blocks)
+        + "</ol></details>"
+    )
+
+
+def _html_export_alternatives(msg: dict[str, Any]) -> str:
+    if msg.get("role") == "assistant":
+        variants = msg.get("variants")
+        if not isinstance(variants, list) or len(variants) <= 1:
+            return ""
+        active = _active_index(msg, "active_variant", len(variants))
+        blocks = []
+        for index, variant in enumerate(variants):
+            if index == active or not isinstance(variant, dict):
+                continue
+            blocks.append(
+                f"<section class=\"alt\"><h4>Variante {index + 1} — "
+                f"{_html_export_content(variant.get('model_name', 'modèle'))}</h4>"
+                f"<div class=\"msg-content\">{_html_export_content(variant.get('content', ''))}</div></section>"
+            )
+        if not blocks:
+            return ""
+        return (
+            "<details class=\"alternatives\"><summary>Autres variantes ("
+            + str(len(blocks))
+            + ")</summary>"
+            + "".join(blocks)
+            + "</details>"
+        )
+    branches = msg.get("branches")
+    if not isinstance(branches, list) or len(branches) <= 1:
+        return ""
+    active = _active_index(msg, "active_branch", len(branches))
+    blocks = []
+    for index, branch in enumerate(branches):
+        if index == active or not isinstance(branch, dict):
+            continue
+        response = branch.get("response")
+        response_html = ""
+        if isinstance(response, dict):
+            response_html = (
+                f"<h5>Réponse ({_html_export_content(response.get('model_name', 'modèle'))})</h5>"
+                f"<div class=\"msg-content\">{_html_export_content(response.get('content', ''))}</div>"
+            )
+        blocks.append(
+            f"<section class=\"alt\"><h4>Branche {index + 1}</h4>"
+            f"<div class=\"msg-content\">{_html_export_content(branch.get('content', ''))}</div>"
+            + _html_export_attachments(list(branch.get("attachments") or []))
+            + response_html
+            + "</section>"
+        )
+    if not blocks:
+        return ""
+    return (
+        "<details class=\"alternatives\"><summary>Autres branches ("
+        + str(len(blocks))
+        + ")</summary>"
+        + "".join(blocks)
+        + "</details>"
+    )
+
+
+def _html_export_document(conv: dict[str, Any], exported_at: str, auto_print: bool) -> str:
+    messages = conv.get("messages") or []
+    title = str(conv.get("title", "Discussion"))
+    meta_items = [
+        f"<span>Créée le {_html_export_content(conv.get('created_at', '?'))}</span>",
+        f"<span>Exportée le {_html_export_content(exported_at)}</span>",
+        f"<span>{len(messages)} message(s)</span>",
+    ]
+    models = _export_message_models(conv)
+    if models:
+        meta_items.append(f"<span>Modèles : {_html_export_content(', '.join(models))}</span>")
+    if conv.get("pinned"):
+        meta_items.append("<span>Épinglée</span>")
+    if conv.get("archived"):
+        meta_items.append("<span>Archivée</span>")
+    rendered_messages = []
+    for msg in messages:
+        is_user = msg.get("role") == "user"
+        role_class = "user" if is_user else "assistant"
+        role_label = "Vous" if is_user else f"Assistant — {msg.get('model_name', 'modèle')}"
+        stamp = msg.get("created_at")
+        time_html = f"<time>{_html_export_content(stamp)}</time>" if stamp else ""
+        usage_text = _export_usage_text(msg.get("usage"))
+        usage_html = f"<span class=\"usage\">Consommation : {_html_export_content(usage_text)}</span>" if usage_text else ""
+        rendered_messages.append(
+            f"<article class=\"message {role_class}\">"
+            f"<header><strong>{_html_export_content(role_label)}</strong>{time_html}{usage_html}</header>"
+            f"<div class=\"msg-content\">{_html_export_content(msg.get('content', ''))}</div>"
+            + _html_export_attachments(list(msg.get("attachments") or []))
+            + _html_export_steps(list(msg.get("steps") or []))
+            + _html_export_alternatives(msg)
+            + "</article>"
+        )
+    print_script = (
+        "<script>window.addEventListener('load', function () { setTimeout(function () { window.print(); }, 250); });</script>"
+        if auto_print
+        else ""
+    )
+    return f"""<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{_html_export_content(title)}</title>
+<style>
+  :root {{ color-scheme: light; }}
+  * {{ box-sizing: border-box; }}
+  body {{ margin: 0; padding: 28px 20px 48px; background: #f3f5f7; color: #1f2937;
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif; line-height: 1.6; }}
+  .page {{ max-width: 860px; margin: 0 auto; background: #fff; border: 1px solid #e2e8f0;
+    border-radius: 14px; padding: 30px 34px; box-shadow: 0 8px 24px rgba(15, 23, 42, .06); }}
+  .toolbar {{ max-width: 860px; margin: 0 auto 14px; display: flex; justify-content: flex-end; }}
+  .toolbar button {{ border: 0; border-radius: 9px; padding: 10px 16px; background: #0f766e; color: #fff;
+    font: inherit; font-weight: 600; cursor: pointer; }}
+  .toolbar button:hover {{ background: #115e59; }}
+  h1 {{ margin: 0 0 10px; font-size: 1.65rem; line-height: 1.25; }}
+  .meta {{ display: flex; flex-wrap: wrap; gap: 6px 14px; color: #64748b; font-size: .86rem;
+    padding-bottom: 16px; border-bottom: 1px solid #e2e8f0; }}
+  .message {{ margin-top: 20px; padding: 14px 16px; border-radius: 12px; border: 1px solid #e2e8f0; }}
+  .message.user {{ background: #f0fdfa; border-color: #99f6e4; }}
+  .message.assistant {{ background: #fff; }}
+  .message header {{ display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; margin-bottom: 8px; }}
+  .message header strong {{ font-size: .95rem; }}
+  .message time, .message .usage {{ color: #64748b; font-size: .78rem; }}
+  .msg-content {{ white-space: pre-wrap; overflow-wrap: anywhere; }}
+  .attachments {{ margin: 10px 0 0; padding-left: 20px; color: #475569; font-size: .88rem; }}
+  details {{ margin-top: 12px; border: 1px solid #e2e8f0; border-radius: 9px; padding: 8px 12px;
+    background: #f8fafc; font-size: .9rem; }}
+  summary {{ cursor: pointer; font-weight: 600; }}
+  ol {{ padding-left: 20px; }}
+  .status {{ color: #64748b; font-weight: 400; font-size: .8rem; }}
+  pre {{ margin: 4px 0 8px; padding: 8px 10px; background: #fff; border: 1px solid #e2e8f0;
+    border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .82rem; }}
+  .alt {{ margin-top: 10px; padding: 10px; border-left: 3px solid #94a3b8; background: #fff; }}
+  .alt h4 {{ margin: 0 0 6px; font-size: .9rem; }}
+  .alt h5 {{ margin: 10px 0 4px; font-size: .85rem; }}
+  @media print {{
+    body {{ background: #fff; padding: 0; }}
+    .page {{ border: 0; box-shadow: none; border-radius: 0; padding: 0; max-width: none; }}
+    .toolbar {{ display: none; }}
+    .message, details {{ break-inside: avoid; }}
+  }}
+</style>
+</head>
+<body>
+<div class="toolbar"><button type="button" onclick="window.print()">Imprimer / Enregistrer en PDF</button></div>
+<main class="page">
+<h1>{_html_export_content(title)}</h1>
+<div class="meta">{''.join(meta_items)}</div>
+{''.join(rendered_messages)}
+</main>
+{print_script}
+</body>
+</html>
+"""
+
+
 @app.get("/api/conversations/{conv_id}/export")
-def api_export_conversation(conv_id: str, format: Literal["md", "json"] = "md"):
+def api_export_conversation(
+    conv_id: str, request: Request, format: Literal["md", "json", "html"] = "md", inline: bool = False
+):
     conv = next((c for c in storage.get_conversations() if c["id"] == conv_id), None)
     if not conv:
         raise HTTPException(status_code=404, detail="Discussion introuvable.")
     slug = re.sub(r"[^a-z0-9]+", "-", str(conv.get("title", "discussion")).lower()).strip("-")[:40] or "discussion"
     filename = f"{slug}-{conv['id']}.{format}"
     headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+    exported_at = datetime.now().strftime("%Y-%m-%d %H:%M")
 
     if format == "json":
         return JSONResponse(conv, headers=headers)
+    if format == "html":
+        auto_print = request.query_params.get("print") in {"1", "true", "yes"}
+        document = _html_export_document(conv, exported_at, auto_print)
+        if inline:
+            return HTMLResponse(document, headers={"Cache-Control": "no-store"})
+        return HTMLResponse(document, headers=headers)
 
-    lines = [f"# {conv.get('title', 'Discussion')}", "", f"_Créée le {conv.get('created_at', '?')}_", ""]
-    for msg in conv.get("messages", []):
-        who = "Vous" if msg.get("role") == "user" else f"Assistant ({msg.get('model_name', 'modèle')})"
-        lines.append(f"## {who}")
-        lines.append("")
-        lines.append(str(msg.get("content", "")))
-        for att in msg.get("attachments") or []:
-            label = "Image jointe" if att.get("kind") == "image" else "Pièce jointe"
-            lines.append("")
-            lines.append(f"> {label} : {att.get('name', 'fichier')}")
-        for step in msg.get("steps") or []:
-            lines.append("")
-            lines.append(f"> Outil `{step.get('tool')}` : {step.get('result')}")
-        lines.append("")
-    return PlainTextResponse("\n".join(lines), media_type="text/markdown; charset=utf-8", headers=headers)
+    return PlainTextResponse(
+        _export_markdown(conv, exported_at),
+        media_type="text/markdown; charset=utf-8",
+        headers=headers,
+    )
 
 
 @app.patch("/api/conversations/{conv_id}")
@@ -799,6 +1483,78 @@ def api_update_conversation(conv_id: str, payload: ConversationUpdatePayload) ->
         conv["pinned"] = bool(payload.pinned)
     if payload.archived is not None:
         conv["archived"] = bool(payload.archived)
+    storage.save_conversations(conversations)
+    return {"conversation": _public_conversation(conv), "conversations": _public_conversations(conversations)}
+
+
+@app.patch("/api/conversations/{conv_id}/messages/{message_index}/variant")
+def api_switch_message_variant(
+    conv_id: str, message_index: int, payload: MessageVariantPayload
+) -> dict[str, Any]:
+    conversations = storage.get_conversations()
+    conv = next((c for c in conversations if c["id"] == conv_id), None)
+    if not conv:
+        raise HTTPException(status_code=404, detail="Discussion introuvable.")
+    msgs = list(conv.get("messages") or [])
+    if not 0 <= message_index < len(msgs):
+        raise HTTPException(status_code=404, detail="Message introuvable.")
+    msg = msgs[message_index]
+    role = msg.get("role")
+    if role == "assistant":
+        variants = _assistant_variants(msg)
+        if not 0 <= payload.variant_index < len(variants):
+            raise HTTPException(status_code=400, detail="Variante introuvable.")
+        updated = _apply_assistant_variant(msg, variants[payload.variant_index])
+        updated["variants"] = variants
+        updated["active_variant"] = payload.variant_index
+        msgs[message_index] = updated
+        if message_index > 0 and msgs[message_index - 1].get("role") == "user":
+            prev = dict(msgs[message_index - 1])
+            if isinstance(prev.get("branches"), list) and prev["branches"]:
+                branches = _user_branches(prev)
+                active = _active_index(prev, "active_branch", len(branches))
+                branches[active] = {
+                    **branches[active],
+                    "content": str(prev.get("content", "")),
+                    "attachments": copy.deepcopy(list(prev.get("attachments") or [])),
+                    "response": copy.deepcopy(updated),
+                }
+                prev["branches"] = branches
+                prev["active_branch"] = active
+                msgs[message_index - 1] = prev
+        conv["messages"] = msgs
+    elif role == "user":
+        branches = _user_branches(msg)
+        current = _active_index(msg, "active_branch", len(branches))
+        following = (
+            msgs[message_index + 1]
+            if message_index + 1 < len(msgs) and msgs[message_index + 1].get("role") == "assistant"
+            else None
+        )
+        branches[current] = {
+            "content": str(msg.get("content", "")),
+            "attachments": copy.deepcopy(list(msg.get("attachments") or [])),
+            "response": copy.deepcopy(following) if isinstance(following, dict) else None,
+        }
+        if not 0 <= payload.variant_index < len(branches):
+            raise HTTPException(status_code=400, detail="Branche introuvable.")
+        chosen = branches[payload.variant_index]
+        updated_user = dict(msg)
+        updated_user["content"] = str(chosen.get("content", ""))
+        attachments_copy = copy.deepcopy(list(chosen.get("attachments") or []))
+        if attachments_copy:
+            updated_user["attachments"] = attachments_copy
+        else:
+            updated_user.pop("attachments", None)
+        updated_user["branches"] = branches
+        updated_user["active_branch"] = payload.variant_index
+        response = chosen.get("response") if isinstance(chosen.get("response"), dict) else None
+        new_messages = [*msgs[:message_index], updated_user]
+        if response is not None:
+            new_messages.append(copy.deepcopy(response))
+        conv["messages"] = new_messages
+    else:
+        raise HTTPException(status_code=400, detail="Ce message ne peut pas être modifié.")
     storage.save_conversations(conversations)
     return {"conversation": _public_conversation(conv), "conversations": _public_conversations(conversations)}
 
@@ -1172,6 +1928,13 @@ def api_update_config(payload: ConfigPayload) -> dict[str, Any]:
             if key and level in ("ask", "allow", "block"):
                 cleaned_permissions[key] = level
         cfg["plugin_permissions"] = cleaned_permissions
+    if payload.tool_permissions is not None:
+        cleaned_tools: dict[str, str] = {}
+        for tool_name, level in payload.tool_permissions.items():
+            key = str(tool_name).strip()
+            if key and level in ("ask", "allow", "block"):
+                cleaned_tools[key] = level
+        cfg["tool_permissions"] = cleaned_tools
     if payload.max_context_chars is not None:
         cfg["max_context_chars"] = payload.max_context_chars
     if payload.enabled_plugins is not None:

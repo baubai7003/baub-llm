@@ -90,6 +90,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "max_context_chars": 24000,
     "confirm_dangerous_tools": True,
     "plugin_permissions": {},
+    "tool_permissions": {},
+    "last_run_version": "",
     "gguf_context_size": 4096,
     "memory_enabled": True,
     "check_updates": True,

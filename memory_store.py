@@ -63,6 +63,18 @@ def _save(items: list[dict[str, Any]]) -> None:
     storage.write_json(_path(), items)
 
 
+def replace_items(items: list[dict[str, Any]]) -> None:
+    """Restore a full snapshot of memory items (used by tool undo)."""
+    if not isinstance(items, list):
+        raise MemoryStoreError("Instantané de mémoire invalide.")
+    clean = [
+        i for i in items
+        if isinstance(i, dict) and isinstance(i.get("id"), str) and isinstance(i.get("text"), str)
+    ][:MAX_ITEMS]
+    with _LOCK:
+        _save(clean)
+
+
 def add_item(text: str, source: str = "user") -> tuple[dict[str, Any], bool]:
     """Add a memory. Returns (item, created); created is False for an exact duplicate."""
     clean = re.sub(r"\s+", " ", str(text or "")).strip()

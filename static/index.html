@@ -63,6 +63,17 @@
           aria-label="Rechercher dans le contenu des discussions"
           aria-keyshortcuts="Control+K"
         />
+        <div class="conv-filters">
+          <select id="conv-filter-date" title="Filtrer par date" aria-label="Filtrer les discussions par date">
+            <option value="all">Toutes les dates</option>
+            <option value="today">Aujourd'hui</option>
+            <option value="7d">7 derniers jours</option>
+            <option value="30d">30 derniers jours</option>
+          </select>
+          <select id="conv-filter-model" title="Filtrer par modèle" aria-label="Filtrer les discussions par modèle">
+            <option value="all">Tous les modèles</option>
+          </select>
+        </div>
         <ul id="conv-list" class="conv-list"></ul>
       </div>
     </aside>
@@ -83,6 +94,15 @@
             <select id="model-select"></select>
           </div>
           <div class="topbar-group topbar-actions">
+            <button
+              id="compare-open-btn"
+              class="btn-small topbar-compare-btn"
+              type="button"
+              title="Comparer deux modèles côte à côte"
+            >
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3M16 3h3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-3M12 3v18"/></svg>
+              <span>Comparer</span>
+            </button>
             <label class="toggle-agent">
               <input type="checkbox" id="agent-toggle" checked />
               <span>Mode Agent<span class="toggle-agent-extra"> (avec plugins)</span></span>
@@ -115,13 +135,33 @@
                   <div id="quick-tasks" class="quick-tasks"></div>
                 </div>
                 <div class="menu-sep"></div>
+                <button id="compare-menu-btn" type="button" class="menu-item" title="Poser la même question à deux modèles">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M8 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3M16 3h3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-3M12 3v18" />
+                  </svg>
+                  <span>Comparer deux modèles</span>
+                </button>
                 <button id="export-chat-btn" type="button" class="menu-item" title="Exporter la discussion en Markdown">
                   <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
                     <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
                     <path d="M7 10l5 5 5-5" />
                     <path d="M12 15V3" />
                   </svg>
-                  <span>Exporter la discussion</span>
+                  <span>Exporter en Markdown (.md)</span>
+                </button>
+                <button id="export-pdf-btn" type="button" class="menu-item" title="Exporter la discussion en PDF (via l'impression du navigateur)">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                    <path d="M14 2v6h6M8 13h8M8 17h5" />
+                  </svg>
+                  <span>Exporter en PDF</span>
+                </button>
+                <button id="export-json-btn" type="button" class="menu-item" title="Exporter la discussion complète en JSON">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M8 3H7a2 2 0 0 0-2 2v4a2 2 0 0 1-2 2 2 2 0 0 1 2 2v4a2 2 0 0 0 2 2h1" />
+                    <path d="M16 3h1a2 2 0 0 1 2 2v4a2 2 0 0 0 2 2 2 2 0 0 0-2 2v4a2 2 0 0 1-2 2h-1" />
+                  </svg>
+                  <span>Exporter en JSON</span>
                 </button>
               </div>
             </div>
@@ -289,7 +329,7 @@
           <div>
             <h2>Plugins de l'Agent</h2>
             <p class="hint">
-              Les plugins sont des fichiers Python dans le dossier <code>plugins/</code>. Activez ceux que l'agent peut utiliser, puis choisissez leur permission : demander confirmation, autoriser ou bloquer.
+              Les plugins sont des fichiers Python dans le dossier <code>plugins/</code>. Activez ceux que l'agent peut utiliser, puis choisissez une permission par plugin ou par outil : demander confirmation, autoriser ou bloquer. Les actions annulables apparaissent dans le journal ci-dessous.
             </p>
           </div>
           <button id="reload-plugins-btn" class="btn-secondary">Recharger les plugins</button>
@@ -328,6 +368,22 @@
               <div id="plugin-create-msg" class="status-box hidden"></div>
             </form>
           </div>
+        </div>
+
+        <div class="card card-spaced" id="journal-card">
+          <div class="section-header-page">
+            <div>
+              <h3>Journal des actions de l'agent</h3>
+              <p class="hint">
+                Les 200 dernières actions d'outils lancées par l'agent dans vos discussions, avec leurs arguments et leur résultat. Les actions annulables (écriture de fichier, notes, mémoire) peuvent être défaites ici.
+              </p>
+            </div>
+            <div class="row-actions" style="margin-top: 0;">
+              <button type="button" id="journal-refresh-btn" class="btn-small">Actualiser</button>
+              <button type="button" id="journal-clear-btn" class="btn-small btn-danger">Effacer</button>
+            </div>
+          </div>
+          <div id="journal-list" class="list-stack" style="margin-top: 10px;"></div>
         </div>
       </section>
 
@@ -511,10 +567,11 @@
           <div class="card">
             <h3>Sauvegarde &amp; restauration</h3>
             <p class="hint">
-              Exporte vos réglages, modèles configurés, discussions, pièces jointes, mémoire, profils, tâches et
-              statistiques dans un fichier <code>.zip</code> (enregistré dans <code>data/sauvegardes/</code>).
-              Les clés API chiffrées ne sont lisibles que sur ce PC et ce compte Windows. La restauration remplace
-              les données actuelles ; une sauvegarde de sécurité est créée automatiquement avant.
+              Exporte vos réglages, modèles configurés, discussions, pièces jointes, mémoire, profils, tâches,
+              statistiques et journal de l'agent dans un fichier <code>.zip</code> (enregistré dans <code>data/sauvegardes/</code>).
+              Les clés API chiffrées ne sont lisibles que sur ce PC et ce compte Windows. Une sauvegarde automatique est
+              créée au démarrage avant chaque changement de version de l'application, et une copie de sécurité est
+              créée avant chaque restauration.
             </p>
             <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
               <button type="button" id="backup-export-btn" class="btn-small">Exporter la sauvegarde</button>
@@ -549,6 +606,74 @@
         </div>
       </section>
     </main>
+  </div>
+
+  <div id="compare-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="compare-title">
+    <div class="modal compare-modal">
+      <div class="compare-head">
+        <div>
+          <h2 id="compare-title">Comparer deux modèles</h2>
+          <p class="hint">Posez la même question à deux modèles en parallèle, puis gardez la meilleure réponse dans la discussion active.</p>
+        </div>
+        <button id="compare-close-btn" type="button" class="btn-icon" title="Fermer" aria-label="Fermer la comparaison">✕</button>
+      </div>
+
+      <div class="compare-controls">
+        <label class="compare-field">
+          <span>Modèle A</span>
+          <select id="compare-model-a"></select>
+        </label>
+        <label class="compare-field">
+          <span>Modèle B</span>
+          <select id="compare-model-b"></select>
+        </label>
+      </div>
+
+      <label class="compare-field compare-question">
+        <span>Question</span>
+        <textarea id="compare-input" rows="3" placeholder="Écrivez la question à poser aux deux modèles..."></textarea>
+      </label>
+
+      <div class="compare-actions">
+        <label class="toggle-agent">
+          <input type="checkbox" id="compare-agent-toggle" />
+          <span>Mode Agent (avec plugins)</span>
+        </label>
+        <span class="compare-spacer"></span>
+        <button id="compare-stop-btn" type="button" class="btn-stop hidden">Arrêter</button>
+        <button id="compare-run-btn" type="button" class="btn-primary">Lancer la comparaison</button>
+      </div>
+      <div id="compare-error" class="status-box hidden"></div>
+
+      <div class="compare-results">
+        <section class="compare-col" data-slot="a">
+          <header class="compare-col-header">
+            <strong id="compare-title-a">Modèle A</strong>
+            <span id="compare-status-a" class="compare-status">En attente</span>
+          </header>
+          <div id="compare-confirm-a" class="compare-confirm-holder"></div>
+          <div id="compare-steps-a" class="compare-steps"></div>
+          <div id="compare-content-a" class="compare-content"><p class="compare-placeholder">La réponse du modèle A apparaîtra ici.</p></div>
+          <div id="compare-usage-a" class="compare-usage hidden"></div>
+          <footer class="compare-col-footer">
+            <button id="compare-keep-a" type="button" class="btn-secondary" disabled>Garder cette réponse</button>
+          </footer>
+        </section>
+        <section class="compare-col" data-slot="b">
+          <header class="compare-col-header">
+            <strong id="compare-title-b">Modèle B</strong>
+            <span id="compare-status-b" class="compare-status">En attente</span>
+          </header>
+          <div id="compare-confirm-b" class="compare-confirm-holder"></div>
+          <div id="compare-steps-b" class="compare-steps"></div>
+          <div id="compare-content-b" class="compare-content"><p class="compare-placeholder">La réponse du modèle B apparaîtra ici.</p></div>
+          <div id="compare-usage-b" class="compare-usage hidden"></div>
+          <footer class="compare-col-footer">
+            <button id="compare-keep-b" type="button" class="btn-secondary" disabled>Garder cette réponse</button>
+          </footer>
+        </section>
+      </div>
+    </div>
   </div>
 
   <script src="/static/app.js"></script>

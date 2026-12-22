@@ -16,6 +16,7 @@ const state = {
   pendingAttachments: [],
   usageStats: null,
   systemInfo: null,
+  journal: [],
   busy: false,
 };
 
@@ -358,6 +359,9 @@ function switchView(view) {
     refreshSystemInfo();
     refreshLocalFiles();
   }
+  if (view === "plugins") {
+    loadJournal();
+  }
 }
 
 document.querySelectorAll(".nav-btn").forEach((btn) => {
@@ -382,17 +386,79 @@ function renderAll() {
   refreshSystemInfo();
 }
 
+function syncConversationModelFilter() {
+  const sel = document.getElementById("conv-filter-model");
+  if (!sel) return;
+  const current = sel.value || "all";
+  const names = new Set();
+  state.conversations.forEach((c) => {
+    (c.messages || []).forEach((m) => {
+      if (m.role !== "assistant") return;
+      if (m.model_name) names.add(m.model_name);
+      (m.variants || []).forEach((v) => {
+        if (v && v.model_name) names.add(v.model_name);
+      });
+    });
+  });
+  const sorted = Array.from(names).sort((a, b) => a.localeCompare(b, "fr"));
+  sel.innerHTML = "";
+  const all = document.createElement("option");
+  all.value = "all";
+  all.textContent = "Tous les modèles";
+  sel.appendChild(all);
+  sorted.forEach((name) => {
+    const opt = document.createElement("option");
+    opt.value = name;
+    opt.textContent = name;
+    sel.appendChild(opt);
+  });
+  sel.value = sorted.includes(current) ? current : "all";
+}
+
+function conversationMatchesFilters(conv) {
+  const dateFilter = document.getElementById("conv-filter-date")?.value || "all";
+  if (dateFilter !== "all") {
+    const created = Date.parse(conv.created_at || "");
+    if (Number.isNaN(created)) return false;
+    const now = new Date();
+    const dayMs = 24 * 60 * 60 * 1000;
+    if (dateFilter === "today") {
+      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+      if (created < start) return false;
+    } else if (dateFilter === "7d" && created < now.getTime() - 7 * dayMs) {
+      return false;
+    } else if (dateFilter === "30d" && created < now.getTime() - 30 * dayMs) {
+      return false;
+    }
+  }
+  const modelFilter = document.getElementById("conv-filter-model")?.value || "all";
+  if (modelFilter !== "all") {
+    const matchesModel = (conv.messages || []).some((m) => {
+      if (m.role !== "assistant") return false;
+      if (m.model_name === modelFilter) return true;
+      return (m.variants || []).some((v) => v && v.model_name === modelFilter);
+    });
+    if (!matchesModel) return false;
+  }
+  return true;
+}
+
 function renderConversations() {
   const ul = document.getElementById("conv-list");
   ul.innerHTML = "";
   const active = getActiveConversation();
   if (active) state.activeConvId = active.id;
 
+  syncConversationModelFilter();
+  const base = state.conversations.filter(conversationMatchesFilters);
+  const hasFilter =
+    (document.getElementById("conv-filter-date")?.value || "all") !== "all" ||
+    (document.getElementById("conv-filter-model")?.value || "all") !== "all";
   const rawQuery = (document.getElementById("conv-search")?.value || "").trim();
   const query = foldSearchText(rawQuery);
 
   if (query) {
-    const matches = state.conversations.filter((c) => conversationMatches(c, query));
+    const matches = base.filter((c) => conversationMatches(c, query));
     if (matches.length === 0) {
       const empty = document.createElement("li");
       empty.className = "conv-empty";
@@ -404,13 +470,13 @@ function renderConversations() {
     return;
   }
 
-  const activeList = sortByPinned(state.conversations.filter((c) => !c.archived));
-  const archivedList = sortByPinned(state.conversations.filter((c) => c.archived));
+  const activeList = sortByPinned(base.filter((c) => !c.archived));
+  const archivedList = sortByPinned(base.filter((c) => c.archived));
 
   if (activeList.length === 0) {
     const empty = document.createElement("li");
     empty.className = "conv-empty";
-    empty.textContent = "Aucune discussion active.";
+    empty.textContent = hasFilter ? "Aucune discussion ne correspond aux filtres." : "Aucune discussion active.";
     ul.appendChild(empty);
   }
   activeList.forEach((c) => ul.appendChild(buildConversationItem(c, query)));
@@ -889,6 +955,71 @@ function showConfirmCard(container, evt, scrollBox, onDecision) {
   scrollBox.scrollTop = scrollBox.scrollHeight;
 }
 
+function assistantVariantsOf(m) {
+  if (Array.isArray(m.variants) && m.variants.length > 0) return m.variants;
+  return [
+    {
+      content: m.content || "",
+      steps: m.steps || [],
+      model_name: m.model_name || "",
+      usage: m.usage,
+      interrupted: m.interrupted,
+      created_at: m.created_at,
+    },
+  ];
+}
+
+function clampIndex(value, count) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0 || n >= count) return 0;
+  return Math.floor(n);
+}
+
+function buildVariantSwitcher(count, active, onSwitch, label = "variante") {
+  const nav = document.createElement("div");
+  nav.className = "msg-variant-nav";
+  const makeBtn = (text, target, title, disabled) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "msg-variant-btn";
+    btn.textContent = text;
+    btn.title = title;
+    btn.setAttribute("aria-label", title);
+    btn.disabled = disabled || state.busy;
+    btn.onclick = () => onSwitch(target);
+    return btn;
+  };
+  const prev = makeBtn("‹", active - 1, `${label} précédente`, active <= 0);
+  const pos = document.createElement("span");
+  pos.className = "msg-variant-pos";
+  pos.textContent = `${active + 1}/${count}`;
+  pos.title = `${label} ${active + 1} sur ${count}`;
+  const next = makeBtn("›", active + 1, `${label} suivante`, active >= count - 1);
+  nav.append(prev, pos, next);
+  return nav;
+}
+
+async function switchMessageVariant(convId, messageIndex, variantIndex) {
+  if (state.busy) return;
+  state.busy = true;
+  let data = null;
+  try {
+    data = await api(`/api/conversations/${convId}/messages/${messageIndex}/variant`, {
+      method: "PATCH",
+      body: JSON.stringify({ variant_index: variantIndex }),
+    });
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    state.busy = false;
+  }
+  if (!data) return;
+  state.conversations = data.conversations;
+  if (data.conversation) state.activeConvId = data.conversation.id;
+  renderConversations();
+  renderMessages();
+}
+
 function createAssistantMessageElement(m, opts = {}) {
   const div = document.createElement("div");
   div.className = "msg assistant";
@@ -898,7 +1029,10 @@ function createAssistantMessageElement(m, opts = {}) {
 
   const meta = document.createElement("div");
   meta.className = "msg-meta";
-  meta.textContent = m.model_name || "Assistant";
+  const variants = assistantVariantsOf(m);
+  const activeVariant = clampIndex(m.active_variant, variants.length);
+  const activeData = variants[activeVariant] || m;
+  meta.textContent = activeData.model_name || m.model_name || "Assistant";
 
   const copyBtn = document.createElement("button");
   copyBtn.type = "button";
@@ -918,12 +1052,26 @@ function createAssistantMessageElement(m, opts = {}) {
 
   const btns = document.createElement("div");
   btns.className = "msg-header-actions";
+  if (
+    variants.length > 1 &&
+    opts.conversationId &&
+    opts.messageIndex !== undefined &&
+    opts.messageIndex !== null
+  ) {
+    const nav = buildVariantSwitcher(
+      variants.length,
+      activeVariant,
+      (target) => switchMessageVariant(opts.conversationId, opts.messageIndex, target),
+      "variante"
+    );
+    btns.appendChild(nav);
+  }
   if (opts.canRegenerate) {
     const regenBtn = document.createElement("button");
     regenBtn.type = "button";
     regenBtn.className = "msg-copy-btn";
     regenBtn.textContent = "Régénérer";
-    regenBtn.title = "Refaire la dernière réponse";
+    regenBtn.title = "Refaire la dernière réponse (l'ancienne version reste disponible)";
     regenBtn.onclick = () => sendMessage("", null, { regenerate: true });
     btns.appendChild(regenBtn);
   }
@@ -999,6 +1147,22 @@ function createUserMessageElement(m, idx) {
     div.appendChild(fileBox);
   }
 
+  const branches = Array.isArray(m.branches) ? m.branches : [];
+  if (branches.length > 1) {
+    const conv = getActiveConversation();
+    if (conv) {
+      const activeBranch = clampIndex(m.active_branch, branches.length);
+      const nav = buildVariantSwitcher(
+        branches.length,
+        activeBranch,
+        (target) => switchMessageVariant(conv.id, idx, target),
+        "branche"
+      );
+      nav.classList.add("branch-nav");
+      div.appendChild(nav);
+    }
+  }
+
   if (!state.busy) {
     const actions = document.createElement("div");
     actions.className = "msg-actions";
@@ -1006,7 +1170,7 @@ function createUserMessageElement(m, idx) {
     editBtn.type = "button";
     editBtn.className = "msg-action-btn";
     editBtn.textContent = "Modifier";
-    editBtn.title = "Modifier ce message et refaire la suite";
+    editBtn.title = "Modifier ce message et refaire la suite (l'ancienne version reste disponible)";
     editBtn.onclick = () => startEditMessage(idx, div, m);
     actions.appendChild(editBtn);
     div.appendChild(actions);
@@ -1101,7 +1265,11 @@ function renderMessages() {
     } else {
       const canRegenerate =
         idx === lastIdx && idx > 0 && !m.local && !state.busy && conv.messages[idx - 1].role === "user";
-      const { div } = createAssistantMessageElement(m, { canRegenerate });
+      const { div } = createAssistantMessageElement(m, {
+        canRegenerate,
+        messageIndex: idx,
+        conversationId: conv.id,
+      });
       box.appendChild(div);
     }
   });
@@ -1872,26 +2040,18 @@ function renderPluginsView() {
     desc.textContent = p.error ? `Erreur : ${p.error}` : p.description;
     if (p.error) desc.style.color = "var(--danger)";
 
-    const toolsDiv = document.createElement("div");
-    toolsDiv.className = "item-sub";
-    toolsDiv.textContent =
-      p.tools && p.tools.length > 0
-        ? "Outils : " +
-          p.tools.map((t) => (t.dangerous ? `${t.name} (sensible)` : t.name)).join(", ")
-        : "Aucun outil déclaré.";
-
     const permRow = document.createElement("div");
     permRow.className = "plugin-perm-row";
     const permLabel = document.createElement("label");
     const permId = `plugin-perm-${p.id}`;
     permLabel.htmlFor = permId;
-    permLabel.textContent = "Permission";
+    permLabel.textContent = "Permission du plugin";
     const permSelect = document.createElement("select");
     permSelect.id = permId;
     permSelect.disabled = Boolean(p.error);
-    const defaultPermission = state.config.confirm_dangerous_tools !== false ? "ask" : "allow";
-    const currentPermission = p.permission || (state.config.plugin_permissions || {})[p.id] || defaultPermission;
+    const configuredPluginPermission = (state.config.plugin_permissions || {})[p.id] || "";
     [
+      ["", "Hériter du réglage global"],
       ["ask", "Demander (outils sensibles)"],
       ["allow", "Autoriser sans confirmation"],
       ["block", "Bloquer"],
@@ -1899,11 +2059,13 @@ function renderPluginsView() {
       const opt = document.createElement("option");
       opt.value = value;
       opt.textContent = text;
-      if (value === currentPermission) opt.selected = true;
+      if (value === configuredPluginPermission) opt.selected = true;
       permSelect.appendChild(opt);
     });
     permSelect.onchange = async () => {
-      const next = { ...(state.config.plugin_permissions || {}), [p.id]: permSelect.value };
+      const next = { ...(state.config.plugin_permissions || {}) };
+      if (permSelect.value) next[p.id] = permSelect.value;
+      else delete next[p.id];
       try {
         const res = await api("/api/config", {
           method: "POST",
@@ -1919,11 +2081,227 @@ function renderPluginsView() {
       }
     };
     permRow.append(permLabel, permSelect);
+    box.append(top, desc, permRow);
 
-    box.append(top, desc, toolsDiv, permRow);
+    if (p.tools && p.tools.length > 0) {
+      const toolList = document.createElement("div");
+      toolList.className = "tool-perm-list";
+      const permissionText = { ask: "demander", allow: "autoriser", block: "bloquer" };
+      p.tools.forEach((tool) => {
+        const row = document.createElement("div");
+        row.className = "tool-perm-row";
+        const info = document.createElement("div");
+        info.className = "tool-perm-info";
+        const nameLine = document.createElement("div");
+        nameLine.className = "tool-perm-name";
+        const name = document.createElement("strong");
+        name.textContent = tool.name;
+        nameLine.appendChild(name);
+        if (tool.dangerous) {
+          const tag = document.createElement("span");
+          tag.className = "tool-tag danger";
+          tag.textContent = "sensible";
+          tag.title = "Demande une confirmation selon la permission";
+          nameLine.appendChild(tag);
+        }
+        if (tool.undoable) {
+          const tag = document.createElement("span");
+          tag.className = "tool-tag undo";
+          tag.textContent = "annulable";
+          tag.title = "Cette action peut être annulée depuis le journal";
+          nameLine.appendChild(tag);
+        }
+        const toolDesc = document.createElement("div");
+        toolDesc.className = "item-sub";
+        toolDesc.textContent = tool.description || "Outil de l'agent";
+        info.append(nameLine, toolDesc);
+
+        const control = document.createElement("div");
+        control.className = "tool-perm-control";
+        const toolSelect = document.createElement("select");
+        toolSelect.className = "tool-perm-select";
+        toolSelect.setAttribute("aria-label", `Permission de l'outil ${tool.name}`);
+        toolSelect.disabled = Boolean(p.error);
+        [
+          ["", "Hériter du plugin"],
+          ["ask", "Demander"],
+          ["allow", "Autoriser"],
+          ["block", "Bloquer"],
+        ].forEach(([value, text]) => {
+          const opt = document.createElement("option");
+          opt.value = value;
+          opt.textContent = text;
+          if (value === (tool.configured || "")) opt.selected = true;
+          toolSelect.appendChild(opt);
+        });
+        toolSelect.onchange = async () => {
+          const next = { ...(state.config.tool_permissions || {}) };
+          if (toolSelect.value) next[tool.name] = toolSelect.value;
+          else delete next[tool.name];
+          try {
+            const res = await api("/api/config", {
+              method: "POST",
+              body: JSON.stringify({ tool_permissions: next }),
+            });
+            state.config = res.config;
+            state.plugins = res.plugins;
+            renderPluginsView();
+            showToast("Permission de l'outil mise à jour.");
+          } catch (err) {
+            showToast(err.message, true);
+            renderPluginsView();
+          }
+        };
+        const effective = document.createElement("small");
+        effective.className = "tool-effective";
+        effective.textContent = `Effectif : ${permissionText[tool.permission] || tool.permission || "?"}`;
+        control.append(toolSelect, effective);
+        row.append(info, control);
+        toolList.appendChild(row);
+      });
+      box.appendChild(toolList);
+    } else {
+      const toolsDiv = document.createElement("div");
+      toolsDiv.className = "item-sub";
+      toolsDiv.textContent = "Aucun outil déclaré.";
+      box.appendChild(toolsDiv);
+    }
+
     container.appendChild(box);
   });
+  renderJournal();
 }
+
+function journalStatusLabel(status) {
+  return (
+    {
+      ok: "Réussie",
+      error: "Erreur",
+      refused: "Refusée",
+      blocked: "Bloquée",
+    }[status] || status || "Inconnue"
+  );
+}
+
+function renderJournal() {
+  const list = document.getElementById("journal-list");
+  if (!list) return;
+  list.innerHTML = "";
+  const entries = state.journal || [];
+  if (entries.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "empty-note";
+    empty.textContent = "Aucune action de l'agent enregistrée pour le moment.";
+    list.appendChild(empty);
+    return;
+  }
+  entries.forEach((entry) => {
+    const box = document.createElement("div");
+    box.className = `item-box journal-entry ${entry.undone ? "undone" : ""}`;
+
+    const top = document.createElement("div");
+    top.className = "item-top journal-top";
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "journal-title";
+    const name = document.createElement("strong");
+    name.textContent = entry.tool || "outil";
+    const status = document.createElement("span");
+    status.className = `journal-status status-${entry.status || "unknown"}`;
+    status.textContent = journalStatusLabel(entry.status);
+    titleWrap.append(name, status);
+    if (entry.undoable && !entry.undone) {
+      const undoBadge = document.createElement("span");
+      undoBadge.className = "journal-badge undoable";
+      undoBadge.textContent = "Annulable";
+      titleWrap.appendChild(undoBadge);
+    }
+    if (entry.undone) {
+      const undoneBadge = document.createElement("span");
+      undoneBadge.className = "journal-badge undone";
+      undoneBadge.textContent = "Annulée";
+      titleWrap.appendChild(undoneBadge);
+    }
+    top.appendChild(titleWrap);
+
+    if (entry.undoable && !entry.undone) {
+      const undoBtn = document.createElement("button");
+      undoBtn.type = "button";
+      undoBtn.className = "btn-small btn-secondary journal-undo-btn";
+      undoBtn.textContent = "Annuler cette action";
+      undoBtn.onclick = () => undoJournalEntry(entry.id, undoBtn);
+      top.appendChild(undoBtn);
+    }
+
+    const meta = document.createElement("div");
+    meta.className = "item-sub";
+    const stamp = entry.ts ? new Date(entry.ts).toLocaleString("fr-FR") : "?";
+    meta.textContent = `${stamp}${entry.plugin_id ? ` · plugin ${entry.plugin_id}` : ""}`;
+
+    box.append(top, meta);
+    const args = entry.arguments && Object.keys(entry.arguments).length > 0 ? entry.arguments : null;
+    if (args) {
+      const argsLabel = document.createElement("div");
+      argsLabel.className = "journal-label";
+      argsLabel.textContent = "Arguments";
+      const argsPre = document.createElement("pre");
+      argsPre.className = "journal-pre";
+      argsPre.textContent = JSON.stringify(args, null, 2);
+      box.append(argsLabel, argsPre);
+    }
+    if (entry.result) {
+      const resLabel = document.createElement("div");
+      resLabel.className = "journal-label";
+      resLabel.textContent = "Résultat";
+      const resPre = document.createElement("pre");
+      resPre.className = "journal-pre";
+      resPre.textContent = entry.result;
+      box.append(resLabel, resPre);
+    }
+    if (entry.undone && entry.undo_result) {
+      const undoInfo = document.createElement("div");
+      undoInfo.className = "item-sub journal-undo-result";
+      undoInfo.textContent = `Annulation : ${entry.undo_result}`;
+      box.appendChild(undoInfo);
+    }
+    list.appendChild(box);
+  });
+}
+
+async function loadJournal() {
+  try {
+    const res = await api("/api/journal");
+    state.journal = res.entries || [];
+  } catch {
+    state.journal = [];
+  }
+  renderJournal();
+}
+
+async function undoJournalEntry(entryId, button) {
+  if (button) button.disabled = true;
+  try {
+    const res = await api(`/api/journal/${entryId}/undo`, { method: "POST" });
+    state.journal = res.entries || [];
+    renderJournal();
+    showToast(`Action annulée : ${res.result || "restaurée"}`);
+  } catch (err) {
+    showToast(err.message, true);
+    if (button) button.disabled = false;
+  }
+}
+
+document.getElementById("journal-refresh-btn")?.addEventListener("click", loadJournal);
+document.getElementById("journal-clear-btn")?.addEventListener("click", async () => {
+  if (!window.confirm("Effacer tout le journal des actions de l'agent ?")) return;
+  try {
+    await api("/api/journal", { method: "DELETE" });
+    state.journal = [];
+    renderJournal();
+    showToast("Journal effacé.");
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
 
 function renderSettingsView() {
   document.getElementById("s-system-prompt").value = state.config.system_prompt || "";
@@ -2140,7 +2518,7 @@ chatView.addEventListener("drop", (e) => {
   if (e.dataTransfer?.files?.length) uploadFiles([...e.dataTransfer.files]);
 });
 
-/* --- Recherche dans les discussions --- */
+/* --- Recherche et filtres dans les discussions --- */
 document.getElementById("conv-search").addEventListener("input", renderConversations);
 document.getElementById("conv-search").addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
@@ -2148,6 +2526,8 @@ document.getElementById("conv-search").addEventListener("keydown", (e) => {
     renderConversations();
   }
 });
+document.getElementById("conv-filter-date")?.addEventListener("change", renderConversations);
+document.getElementById("conv-filter-model")?.addEventListener("change", renderConversations);
 
 /* --- Mémoire à long terme --- */
 async function loadMemory() {
@@ -2643,6 +3023,10 @@ async function createNewConversation() {
     state.showArchived = false;
     const search = document.getElementById("conv-search");
     if (search) search.value = "";
+    const dateFilter = document.getElementById("conv-filter-date");
+    if (dateFilter) dateFilter.value = "all";
+    const modelFilter = document.getElementById("conv-filter-model");
+    if (modelFilter) modelFilter.value = "all";
     renderConversations();
     renderMessages();
     const input = document.getElementById("chat-input");
@@ -2670,37 +3054,31 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-document.getElementById("export-chat-btn").addEventListener("click", () => {
+function exportActiveConversation(format) {
   closeTopbarMenu();
   const conv = getActiveConversation();
-  if (!conv) return;
-  const lines = [`# ${conv.title || "Discussion"}\n`];
-  (conv.messages || []).forEach((m) => {
-    const who = m.role === "user" ? "Utilisateur" : m.model_name || "Assistant";
-    lines.push(`## ${who}\n\n${m.content || ""}\n`);
-    (m.attachments || []).forEach((a) => {
-      const label = a.kind === "image" ? "Image jointe" : "Pièce jointe";
-      lines.push(`> ${label} : ${a.name || "fichier"}\n`);
-    });
-    if (m.steps && m.steps.length > 0) {
-      lines.push("<details><summary>Actions de l'agent</summary>\n");
-      m.steps.forEach((s) => {
-        const status = stepStatusOf(s);
-        const mark = status === "error" ? " (erreur)" : status === "refused" ? " (refusé)" : "";
-        lines.push(`- Étape ${s.step} (\`${s.tool}\`)${mark} : ${s.result}`);
-      });
-      lines.push("\n</details>\n");
-    }
-  });
-  const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  const safeName = (conv.title || "discussion").replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 40);
-  a.href = url;
-  a.download = `${safeName || "discussion"}.md`;
-  a.click();
-  URL.revokeObjectURL(url);
-});
+  if (!conv || !conv.id) {
+    showToast("Aucune discussion à exporter.", true);
+    return;
+  }
+  const base = `/api/conversations/${encodeURIComponent(conv.id)}/export?format=${encodeURIComponent(format)}`;
+  if (format === "html") {
+    const win = window.open(`${base}&inline=1&print=1`, "_blank");
+    if (!win) showToast("Autorisez les fenêtres pop-up pour exporter en PDF.", true);
+    return;
+  }
+  const link = document.createElement("a");
+  link.href = base;
+  link.download = "";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  showToast(format === "json" ? "Export JSON lancé." : "Export Markdown lancé.");
+}
+
+document.getElementById("export-chat-btn").addEventListener("click", () => exportActiveConversation("md"));
+document.getElementById("export-pdf-btn").addEventListener("click", () => exportActiveConversation("html"));
+document.getElementById("export-json-btn").addEventListener("click", () => exportActiveConversation("json"));
 
 document.getElementById("theme-toggle-btn").addEventListener("click", () => {
   const nextTheme = resolveTheme(state.config.theme) === "dark" ? "light" : "dark";
@@ -3089,6 +3467,523 @@ document.getElementById("update-banner-close").addEventListener("click", () => {
   banner.classList.add("hidden");
   const latest = banner.dataset.latestVersion || "";
   if (latest) localStorage.setItem("baubDismissedUpdate", latest);
+});
+
+/* --- Comparateur de modèles --- */
+const compareState = {
+  busy: false,
+  keeping: false,
+  controller: null,
+  runId: null,
+  message: "",
+  conversationId: null,
+  slots: {
+    a: {
+      content: "",
+      steps: [],
+      pendingStep: null,
+      done: false,
+      error: null,
+      model_id: "",
+      model_name: "",
+      usage: null,
+      renderPending: null,
+    },
+    b: {
+      content: "",
+      steps: [],
+      pendingStep: null,
+      done: false,
+      error: null,
+      model_id: "",
+      model_name: "",
+      usage: null,
+      renderPending: null,
+    },
+  },
+};
+
+function makeCompareRunId() {
+  return window.crypto && typeof window.crypto.randomUUID === "function"
+    ? window.crypto.randomUUID()
+    : `cmp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function compareEl(slotKey, part) {
+  return document.getElementById(`compare-${part}-${slotKey}`);
+}
+
+function compareColumn(slotKey) {
+  return document.querySelector(`.compare-col[data-slot="${slotKey}"]`);
+}
+
+function compareModelName(modelId) {
+  return state.models.find((m) => m.id === modelId)?.name || modelId || "Modèle";
+}
+
+function populateCompareModels() {
+  const selA = document.getElementById("compare-model-a");
+  const selB = document.getElementById("compare-model-b");
+  if (!selA || !selB) return;
+  const fill = (sel) => {
+    sel.innerHTML = "";
+    state.models.forEach((m) => {
+      const opt = document.createElement("option");
+      opt.value = m.id;
+      opt.textContent = `[${m.location === "server" ? "Serveur" : "Local"}] ${m.name}`;
+      sel.appendChild(opt);
+    });
+  };
+  fill(selA);
+  fill(selB);
+  const activeId = state.models.some((m) => m.id === state.config.active_model_id)
+    ? state.config.active_model_id
+    : state.models[0]?.id || "";
+  selA.value = activeId;
+  const other = state.models.find((m) => m.id !== activeId);
+  selB.value = other ? other.id : activeId;
+}
+
+function setCompareStatus(slotKey, text, kind = "") {
+  const el = compareEl(slotKey, "status");
+  if (!el) return;
+  el.textContent = text;
+  el.className = `compare-status ${kind}`.trim();
+}
+
+function updateCompareControls() {
+  const runBtn = document.getElementById("compare-run-btn");
+  const stopBtn = document.getElementById("compare-stop-btn");
+  if (!runBtn || !stopBtn) return;
+  const locked = compareState.busy || compareState.keeping;
+  runBtn.disabled = locked;
+  runBtn.textContent = compareState.busy ? "Comparaison en cours..." : "Lancer la comparaison";
+  stopBtn.classList.toggle("hidden", !compareState.busy);
+  ["compare-model-a", "compare-model-b", "compare-input", "compare-agent-toggle"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.disabled = compareState.busy;
+  });
+}
+
+function updateCompareKeepButtons() {
+  ["a", "b"].forEach((slotKey) => {
+    const btn = compareEl(slotKey, "keep");
+    const slot = compareState.slots[slotKey];
+    if (!btn) return;
+    btn.disabled =
+      compareState.keeping ||
+      !slot.done ||
+      Boolean(slot.error) ||
+      !String(slot.content || "").trim();
+  });
+}
+
+function resetCompareSlot(slotKey, modelId) {
+  const slot = compareState.slots[slotKey];
+  if (slot.renderPending !== null) {
+    cancelAnimationFrame(slot.renderPending);
+    slot.renderPending = null;
+  }
+  slot.content = "";
+  slot.steps = [];
+  slot.pendingStep = null;
+  slot.done = false;
+  slot.error = null;
+  slot.model_id = modelId;
+  slot.model_name = compareModelName(modelId);
+  slot.usage = null;
+  const title = compareEl(slotKey, "title");
+  if (title) title.textContent = slot.model_name;
+  setCompareStatus(slotKey, "En attente");
+  const confirmHolder = compareEl(slotKey, "confirm");
+  if (confirmHolder) confirmHolder.innerHTML = "";
+  const stepsHolder = compareEl(slotKey, "steps");
+  if (stepsHolder) {
+    stepsHolder.innerHTML = "";
+    stepsHolder.classList.add("hidden");
+  }
+  const content = compareEl(slotKey, "content");
+  if (content) {
+    content.innerHTML = "";
+    const placeholder = document.createElement("p");
+    placeholder.className = "compare-placeholder";
+    placeholder.textContent = `La réponse de ${slot.model_name} apparaîtra ici.`;
+    content.appendChild(placeholder);
+  }
+  const usage = compareEl(slotKey, "usage");
+  if (usage) {
+    usage.textContent = "";
+    usage.classList.add("hidden");
+  }
+  const column = compareColumn(slotKey);
+  if (column) column.scrollTop = 0;
+  updateCompareKeepButtons();
+}
+
+function renderCompareSteps(slotKey) {
+  const holder = compareEl(slotKey, "steps");
+  const slot = compareState.slots[slotKey];
+  if (!holder) return;
+  holder.innerHTML = "";
+  const all = slot.pendingStep ? [...slot.steps, slot.pendingStep] : [...slot.steps];
+  if (all.length === 0) {
+    holder.classList.add("hidden");
+    return;
+  }
+  holder.classList.remove("hidden");
+  holder.appendChild(buildStepsDetails(all, { open: true }));
+}
+
+function flushCompareSlot(slotKey) {
+  const slot = compareState.slots[slotKey];
+  slot.renderPending = null;
+  const contentEl = compareEl(slotKey, "content");
+  const usageEl = compareEl(slotKey, "usage");
+  const column = compareColumn(slotKey);
+  if (!contentEl) return;
+  const stick = column ? column.scrollHeight - column.scrollTop - column.clientHeight < 90 : false;
+  contentEl.innerHTML = "";
+  if (slot.error) {
+    const err = document.createElement("p");
+    err.className = "compare-error-text";
+    err.textContent = `Erreur : ${slot.error}`;
+    contentEl.appendChild(err);
+  } else if (slot.content) {
+    contentEl.innerHTML = renderMarkdown(slot.content);
+    attachCodeCopyHandlers(contentEl);
+  } else {
+    const placeholder = document.createElement("p");
+    placeholder.className = "compare-placeholder";
+    placeholder.textContent = slot.done ? "(Réponse vide)" : "En attente de la réponse...";
+    contentEl.appendChild(placeholder);
+  }
+  if (usageEl) {
+    const usageText = buildUsageText(slot.usage);
+    usageEl.textContent = usageText;
+    usageEl.classList.toggle("hidden", !usageText);
+  }
+  if (stick && column) column.scrollTop = column.scrollHeight;
+}
+
+function handleCompareEvent(evt) {
+  if (!evt || evt.type === "finished") return;
+  if (evt.type === "init") {
+    ["a", "b"].forEach((slotKey) => {
+      const info = evt.models?.[slotKey];
+      if (info) {
+        const slot = compareState.slots[slotKey];
+        slot.model_id = info.id || slot.model_id;
+        slot.model_name = info.name || slot.model_name;
+        const title = compareEl(slotKey, "title");
+        if (title) title.textContent = slot.model_name;
+      }
+      setCompareStatus(slotKey, "Génération...", "running");
+    });
+    return;
+  }
+  const slotKey = evt.slot;
+  const slot = compareState.slots[slotKey];
+  if (!slot) return;
+  if (evt.type === "token") {
+    slot.content += evt.content || "";
+    if (slot.renderPending === null) {
+      slot.renderPending = requestAnimationFrame(() => flushCompareSlot(slotKey));
+    }
+  } else if (evt.type === "step_start") {
+    slot.pendingStep = { tool: evt.tool, arguments: evt.arguments || {}, status: "running" };
+    renderCompareSteps(slotKey);
+  } else if (evt.type === "step") {
+    slot.pendingStep = null;
+    slot.steps.push(evt.step);
+    renderCompareSteps(slotKey);
+  } else if (evt.type === "confirm") {
+    if (slot.pendingStep) {
+      slot.pendingStep.status = "confirm";
+      renderCompareSteps(slotKey);
+    }
+    const holder = compareEl(slotKey, "confirm");
+    const column = compareColumn(slotKey);
+    if (holder && column) {
+      showConfirmCard(holder, evt, column, (approved) => {
+        if (!slot.pendingStep) return;
+        slot.pendingStep.status = approved ? "running" : "refused";
+        renderCompareSteps(slotKey);
+      });
+    }
+  } else if (evt.type === "done") {
+    if (typeof evt.content === "string") slot.content = evt.content;
+    if (Array.isArray(evt.steps) && evt.steps.length > 0) slot.steps = evt.steps;
+    slot.pendingStep = null;
+    renderCompareSteps(slotKey);
+    slot.usage = evt.usage || null;
+    slot.model_id = evt.model_id || slot.model_id;
+    slot.model_name = evt.model_name || slot.model_name;
+    const title = compareEl(slotKey, "title");
+    if (title) title.textContent = slot.model_name;
+    slot.done = true;
+    setCompareStatus(slotKey, "Terminé", "done");
+    if (slot.renderPending !== null) {
+      cancelAnimationFrame(slot.renderPending);
+      slot.renderPending = null;
+    }
+    flushCompareSlot(slotKey);
+    updateCompareKeepButtons();
+  } else if (evt.type === "error") {
+    slot.error = evt.detail || "Erreur du fournisseur";
+    setCompareStatus(slotKey, "Erreur", "error");
+    if (slot.renderPending !== null) {
+      cancelAnimationFrame(slot.renderPending);
+      slot.renderPending = null;
+    }
+    flushCompareSlot(slotKey);
+    updateCompareKeepButtons();
+  } else if (evt.type === "slot_end") {
+    if (slot.done) {
+      setCompareStatus(slotKey, "Terminé", "done");
+    } else if (slot.error) {
+      setCompareStatus(slotKey, "Erreur", "error");
+    } else {
+      setCompareStatus(slotKey, "Arrêté", "stopped");
+    }
+    updateCompareKeepButtons();
+  }
+}
+
+async function runCompare() {
+  if (compareState.busy || compareState.keeping) return;
+  const errorEl = document.getElementById("compare-error");
+  const cmpInput = document.getElementById("compare-input");
+  const message = (cmpInput?.value || "").trim();
+  if (!message) {
+    showStatus(errorEl, "Écrivez une question à comparer.", true);
+    cmpInput?.focus();
+    return;
+  }
+  if (state.models.length < 2) {
+    showStatus(errorEl, "Ajoutez au moins deux modèles dans l'onglet Modèles pour lancer une comparaison.", true);
+    return;
+  }
+  const modelA = document.getElementById("compare-model-a")?.value || "";
+  const modelB = document.getElementById("compare-model-b")?.value || "";
+  if (!modelA || !modelB) {
+    showStatus(errorEl, "Choisissez deux modèles pour la comparaison.", true);
+    return;
+  }
+  if (modelA === modelB) {
+    showStatus(errorEl, "Choisissez deux modèles différents pour la comparaison.", true);
+    return;
+  }
+  errorEl.classList.add("hidden");
+  compareState.message = message;
+  compareState.conversationId = getActiveConversation()?.id || null;
+  resetCompareSlot("a", modelA);
+  resetCompareSlot("b", modelB);
+  setCompareStatus("a", "En attente", "running");
+  setCompareStatus("b", "En attente", "running");
+  compareState.busy = true;
+  compareState.keeping = false;
+  const controller = new AbortController();
+  compareState.controller = controller;
+  const runId = makeCompareRunId();
+  compareState.runId = runId;
+  updateCompareControls();
+  updateCompareKeepButtons();
+  const useAgent = Boolean(document.getElementById("compare-agent-toggle")?.checked);
+  try {
+    const res = await fetch("/api/compare/stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        message,
+        model_a_id: modelA,
+        model_b_id: modelB,
+        conversation_id: compareState.conversationId,
+        use_agent: useAgent,
+        run_id: runId,
+      }),
+    });
+    if (!res.ok) {
+      let detail = `Erreur serveur (${res.status})`;
+      try {
+        const errJson = await res.json();
+        detail = errJson.detail || detail;
+      } catch {
+        // ignore
+      }
+      throw new Error(detail);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split("\n\n");
+      buffer = parts.pop() || "";
+      for (const part of parts) {
+        const line = part.split("\n").find((l) => l.startsWith("data:"));
+        if (!line) continue;
+        let evt = null;
+        try {
+          evt = JSON.parse(line.slice(5).trim());
+        } catch {
+          continue;
+        }
+        handleCompareEvent(evt);
+      }
+    }
+  } catch (err) {
+    if (err.name === "AbortError") {
+      // Arrêt demandé par l'utilisateur : les partiels restent affichés.
+    } else {
+      showStatus(errorEl, err.message, true);
+      ["a", "b"].forEach((slotKey) => {
+        const slot = compareState.slots[slotKey];
+        if (!slot.done && !slot.error) {
+          slot.error = err.message;
+          setCompareStatus(slotKey, "Erreur", "error");
+          flushCompareSlot(slotKey);
+        }
+      });
+    }
+  } finally {
+    ["a", "b"].forEach((slotKey) => {
+      const slot = compareState.slots[slotKey];
+      if (slot.renderPending !== null) {
+        cancelAnimationFrame(slot.renderPending);
+        slot.renderPending = null;
+        flushCompareSlot(slotKey);
+      }
+      if (!slot.done && !slot.error) {
+        setCompareStatus(slotKey, "Arrêté", "stopped");
+      }
+    });
+    compareState.busy = false;
+    compareState.controller = null;
+    compareState.runId = null;
+    updateCompareControls();
+    updateCompareKeepButtons();
+  }
+}
+
+async function stopCompare() {
+  if (!compareState.busy) return;
+  const runId = compareState.runId;
+  if (runId) {
+    try {
+      await fetch("/api/chat/cancel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ run_id: runId }),
+        keepalive: true,
+      });
+    } catch {
+      // L'arrêt côté client reste appliqué même si l'API n'est pas joignable.
+    }
+  }
+  if (compareState.controller) compareState.controller.abort();
+}
+
+async function keepCompareAnswer(slotKey) {
+  const slot = compareState.slots[slotKey];
+  const errorEl = document.getElementById("compare-error");
+  if (compareState.keeping || !slot.done || slot.error || !String(slot.content || "").trim()) return;
+  if (compareState.busy) {
+    await stopCompare();
+  }
+  compareState.keeping = true;
+  updateCompareControls();
+  updateCompareKeepButtons();
+  const btn = compareEl(slotKey, "keep");
+  const originalLabel = btn ? btn.textContent : "";
+  if (btn) btn.textContent = "Conservation...";
+  try {
+    const data = await api("/api/compare/keep", {
+      method: "POST",
+      body: JSON.stringify({
+        conversation_id: compareState.conversationId,
+        message: compareState.message,
+        model_id: slot.model_id,
+        model_name: slot.model_name,
+        reply: slot.content,
+        steps: slot.steps,
+        usage: slot.usage,
+      }),
+    });
+    state.conversations = data.conversations;
+    state.activeConvId = data.conversation.id;
+    compareState.keeping = false;
+    closeCompareModal();
+    switchView("chat");
+    renderConversations();
+    renderMessages();
+    showToast(`Réponse de ${slot.model_name} conservée dans la discussion.`);
+  } catch (err) {
+    showStatus(errorEl, err.message, true);
+    compareState.keeping = false;
+  } finally {
+    if (btn) btn.textContent = originalLabel;
+    updateCompareControls();
+    updateCompareKeepButtons();
+  }
+}
+
+function openCompareModal() {
+  closeTopbarMenu();
+  const modal = document.getElementById("compare-modal");
+  if (!modal || modal.classList.contains("hidden") === false) {
+    if (modal) modal.classList.remove("hidden");
+    return;
+  }
+  populateCompareModels();
+  const modelA = document.getElementById("compare-model-a")?.value || "";
+  const modelB = document.getElementById("compare-model-b")?.value || "";
+  resetCompareSlot("a", modelA);
+  resetCompareSlot("b", modelB);
+  const errorEl = document.getElementById("compare-error");
+  errorEl.classList.add("hidden");
+  const chatInput = document.getElementById("chat-input");
+  const cmpInput = document.getElementById("compare-input");
+  if (cmpInput && !cmpInput.value.trim() && chatInput?.value.trim()) cmpInput.value = chatInput.value;
+  modal.classList.remove("hidden");
+  document.body.classList.add("modal-open");
+  updateCompareControls();
+  updateCompareKeepButtons();
+  if (state.models.length < 2) {
+    showStatus(errorEl, "Ajoutez au moins deux modèles dans l'onglet Modèles pour comparer.", true);
+  }
+  setTimeout(() => cmpInput?.focus(), 30);
+}
+
+function closeCompareModal() {
+  if (compareState.busy) stopCompare();
+  const modal = document.getElementById("compare-modal");
+  if (modal) modal.classList.add("hidden");
+  document.body.classList.remove("modal-open");
+}
+
+document.getElementById("compare-open-btn")?.addEventListener("click", openCompareModal);
+document.getElementById("compare-menu-btn")?.addEventListener("click", openCompareModal);
+document.getElementById("compare-close-btn")?.addEventListener("click", closeCompareModal);
+document.getElementById("compare-modal")?.addEventListener("click", (e) => {
+  if (e.target === e.currentTarget) closeCompareModal();
+});
+document.getElementById("compare-run-btn")?.addEventListener("click", runCompare);
+document.getElementById("compare-stop-btn")?.addEventListener("click", stopCompare);
+document.getElementById("compare-keep-a")?.addEventListener("click", () => keepCompareAnswer("a"));
+document.getElementById("compare-keep-b")?.addEventListener("click", () => keepCompareAnswer("b"));
+document.getElementById("compare-input")?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    runCompare();
+  }
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  const modal = document.getElementById("compare-modal");
+  if (modal && !modal.classList.contains("hidden")) closeCompareModal();
 });
 
 /* --- Init --- */

@@ -24,6 +24,7 @@ JSON_FILES: dict[str, type] = {
     "tasks.json": list,
     "usage_stats.json": list,
     "memory.json": list,
+    "agent_journal.json": list,
 }
 _META_NAME = "backup_meta.json"
 _ATTACHMENT_RE = re.compile(r"^attachments/([0-9a-f]{6,40}\.(?:txt|png|jpg|webp))$")
@@ -49,7 +50,7 @@ def _prune_backups(folder: Path, keep: int = KEEP_BACKUPS) -> None:
             old.unlink()
 
 
-def export_backup() -> dict[str, Any]:
+def export_backup(reason: str = "manual") -> dict[str, Any]:
     """Write a zip of all user data into data/sauvegardes/ and return its info."""
     storage.ensure_dirs()
     folder = backups_dir()
@@ -57,7 +58,7 @@ def export_backup() -> dict[str, Any]:
     now = datetime.now()
     filename = f"sauvegarde_baub_{now.strftime('%Y%m%d_%H%M%S_%f')}.zip"
     target = folder / filename
-    meta = {"app": "Baub LLM", "format": 1, "created_at": now.isoformat(timespec="seconds")}
+    meta = {"app": "Baub LLM", "format": 1, "created_at": now.isoformat(timespec="seconds"), "reason": reason}
     data_dir = storage.DATA_DIR
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -78,6 +79,7 @@ def export_backup() -> dict[str, Any]:
         "path": str(target),
         "size_bytes": target.stat().st_size,
         "created_at": meta["created_at"],
+        "reason": reason,
     }
 
 
@@ -126,7 +128,7 @@ def restore_backup(raw: bytes) -> dict[str, Any]:
                 attachments.append((match.group(1), archive.read(name)))
 
     storage.ensure_dirs()
-    safety = export_backup()
+    safety = export_backup(reason="pre_restore")
     data_dir = storage.DATA_DIR
     for name, payload in json_payloads.items():
         storage.write_json(data_dir / name, payload)
@@ -144,3 +146,23 @@ def restore_backup(raw: bytes) -> dict[str, Any]:
         "attachments": len(attachments),
         "safety_backup": safety["filename"],
     }
+
+
+def ensure_version_backup(current_version: str, had_data: bool = True) -> dict[str, Any] | None:
+    """Create an automatic backup before recording a new application version.
+
+    Called at startup: when the stored version differs (or is missing on an existing
+    installation), user data is backed up once before the version marker is updated.
+    """
+    cfg = storage.get_config()
+    previous = str(cfg.get("last_run_version") or "").strip()
+    if previous == current_version:
+        return None
+    if not previous and not had_data:
+        cfg["last_run_version"] = current_version
+        storage.save_config(cfg)
+        return None
+    info = export_backup(reason="auto_update")
+    cfg["last_run_version"] = current_version
+    storage.save_config(cfg)
+    return info

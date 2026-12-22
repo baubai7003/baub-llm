@@ -49,6 +49,30 @@ def effective_plugin_permission(plugin_id: str, cfg: dict[str, Any] | None = Non
         return explicit
     return "ask" if cfg.get("confirm_dangerous_tools", True) else "allow"
 
+
+def configured_tool_permissions(cfg: dict[str, Any] | None = None) -> dict[str, str]:
+    """Explicit per-tool permissions stored in the config (invalid entries ignored)."""
+    cfg = cfg if cfg is not None else storage.get_config()
+    raw = cfg.get("tool_permissions")
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        str(tool_name): str(level)
+        for tool_name, level in raw.items()
+        if isinstance(tool_name, str) and tool_name and level in VALID_PLUGIN_PERMISSIONS
+    }
+
+
+def effective_tool_permission(
+    tool_name: str, plugin_id: str, cfg: dict[str, Any] | None = None
+) -> str:
+    """Permission applied to a tool: per-tool, else per-plugin, else global setting."""
+    cfg = cfg if cfg is not None else storage.get_config()
+    explicit_tool = configured_tool_permissions(cfg).get(tool_name)
+    if explicit_tool:
+        return explicit_tool
+    return effective_plugin_permission(plugin_id, cfg)
+
 _JSON_TYPES: dict[str, tuple[type, ...]] = {
     "string": (str,),
     "integer": (int,),
@@ -77,6 +101,12 @@ class LoadedTool:
     parameters: dict[str, Any]
     handler: Callable[[dict[str, Any]], Any]
     dangerous: bool = False  # outil sensible : confirmation demandée avant exécution
+    snapshot: Callable[[dict[str, Any]], Any] | None = None
+    undo: Callable[[Any], Any] | None = None
+
+    @property
+    def undoable(self) -> bool:
+        return callable(self.snapshot) and callable(self.undo)
 
 
 @dataclass
@@ -116,10 +146,17 @@ def _inspect_source(py_file: Path) -> tuple[dict[str, Any], list[dict[str, Any]]
                         continue
                     meta: dict[str, Any] = {}
                     for key, val in zip(elt.keys, elt.values, strict=True):
-                        if isinstance(key, ast.Constant) and key.value in ("name", "description", "parameters", "dangerous"):
+                        if not isinstance(key, ast.Constant):
+                            continue
+                        if key.value in ("name", "description", "parameters", "dangerous"):
                             with contextlib.suppress(ValueError, SyntaxError):
                                 meta[key.value] = ast.literal_eval(val)
+                        elif key.value in ("undo", "snapshot"):
+                            meta.setdefault("undoable_keys", set()).add(key.value)
                     if "name" in meta:
+                        if meta.get("undoable_keys") == {"undo", "snapshot"}:
+                            meta["undoable"] = True
+                        meta.pop("undoable_keys", None)
                         tools.append(meta)
     return info, tools
 
@@ -225,6 +262,8 @@ class PluginManager:
                                 parameters=t.get("parameters") or {"type": "object", "properties": {}},
                                 handler=_not_loaded,
                                 dangerous=bool(t.get("dangerous", False)),
+                                snapshot=None,
+                                undo=None,
                             )
                             for t in static_tools
                         ],
@@ -246,6 +285,8 @@ class PluginManager:
                 warnings: list[str] = []
 
                 for t in raw_tools:
+                    snapshot_fn = t.get("snapshot")
+                    undo_fn = t.get("undo")
                     tool = LoadedTool(
                         plugin_id=pid,
                         name=str(t["name"]),
@@ -253,6 +294,8 @@ class PluginManager:
                         parameters=t.get("parameters", {"type": "object", "properties": {}}),
                         handler=t["handler"],
                         dangerous=bool(t.get("dangerous", False)),
+                        snapshot=snapshot_fn if callable(snapshot_fn) else None,
+                        undo=undo_fn if callable(undo_fn) else None,
                     )
                     loaded_tools.append(tool)
                     existing = self.tools.get(tool.name)
@@ -310,6 +353,9 @@ class PluginManager:
                             "description": t.description,
                             "parameters": t.parameters,
                             "dangerous": t.dangerous,
+                            "undoable": t.undoable,
+                            "permission": effective_tool_permission(t.name, p.id, cfg),
+                            "configured": configured_tool_permissions(cfg).get(t.name, ""),
                         }
                         for t in p.tools
                     ],
@@ -319,11 +365,9 @@ class PluginManager:
 
     def get_enabled_tools(self) -> list[LoadedTool]:
         cfg = storage.get_config()
-        explicit = configured_plugin_permissions(cfg)
         allowed: list[LoadedTool] = []
         for tool in self.tools.values():
-            permission = explicit.get(tool.plugin_id) or effective_plugin_permission(tool.plugin_id, cfg)
-            if permission != "block":
+            if effective_tool_permission(tool.name, tool.plugin_id, cfg) != "block":
                 allowed.append(tool)
         return allowed
 
@@ -331,7 +375,9 @@ class PluginManager:
         tool = self.tools.get(name)
         if not tool:
             return None, {}, f"Erreur : l'outil '{name}' est introuvable ou son plugin est désactivé."
-        if effective_plugin_permission(tool.plugin_id) == "block":
+        if effective_tool_permission(tool.name, tool.plugin_id) == "block":
+            if configured_tool_permissions().get(tool.name) == "block":
+                return None, {}, f"Erreur : l'outil '{name}' est bloqué par les permissions."
             return None, {}, f"Erreur : le plugin '{tool.plugin_id}' est bloqué par les permissions."
         args, problem = coerce_and_validate(tool.parameters, arguments or {})
         if problem:
@@ -367,6 +413,44 @@ class PluginManager:
         except Exception as exc:
             log.exception("Outil %s en échec", name)
             return f"Erreur lors de l'exécution de '{name}' : {exc}"
+
+    async def snapshot_tool_async(self, name: str, arguments: dict[str, Any]) -> tuple[Any, bool]:
+        """Capture undo data before running a tool. Returns (snapshot, undoable)."""
+        tool = self.tools.get(name)
+        if tool is None or not callable(tool.snapshot) or not callable(tool.undo):
+            return None, False
+        try:
+            if inspect.iscoroutinefunction(tool.snapshot):
+                coro = tool.snapshot(arguments)
+            else:
+                coro = asyncio.to_thread(tool.snapshot, arguments)
+            snapshot = await asyncio.wait_for(coro, timeout=TOOL_TIMEOUT_SECONDS)
+            if snapshot is None:
+                return None, False
+            return snapshot, True
+        except Exception:
+            log.exception("Instantané impossible pour l'outil %s", name)
+            return None, False
+
+    async def undo_tool_async(self, name: str, snapshot: Any) -> str:
+        """Apply a tool's undo handler to a previously captured snapshot."""
+        tool = self.tools.get(name)
+        if tool is None:
+            return f"Erreur : l'outil '{name}' n'est pas disponible (plugin désactivé ou supprimé)."
+        if not callable(tool.undo):
+            return f"Erreur : l'outil '{name}' ne peut pas être annulé."
+        try:
+            if inspect.iscoroutinefunction(tool.undo):
+                coro = tool.undo(snapshot)
+            else:
+                coro = asyncio.to_thread(tool.undo, snapshot)
+            res = await asyncio.wait_for(coro, timeout=TOOL_TIMEOUT_SECONDS)
+            return str(res)
+        except TimeoutError:
+            return f"Erreur : l'annulation de '{name}' a dépassé le délai de {int(TOOL_TIMEOUT_SECONDS)} s."
+        except Exception as exc:
+            log.exception("Annulation de l'outil %s en échec", name)
+            return f"Erreur lors de l'annulation de '{name}' : {exc}"
 
 
 plugin_manager = PluginManager()
