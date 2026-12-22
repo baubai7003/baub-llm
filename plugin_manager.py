@@ -25,6 +25,29 @@ log = logging.getLogger("baub.plugins")
 
 TOOL_TIMEOUT_SECONDS = 30.0
 MAX_TOOL_RESULT_CHARS = 8000
+VALID_PLUGIN_PERMISSIONS = ("ask", "allow", "block")
+
+
+def configured_plugin_permissions(cfg: dict[str, Any] | None = None) -> dict[str, str]:
+    """Explicit per-plugin permissions stored in the config (invalid entries ignored)."""
+    cfg = cfg if cfg is not None else storage.get_config()
+    raw = cfg.get("plugin_permissions")
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        str(plugin_id): str(level)
+        for plugin_id, level in raw.items()
+        if isinstance(plugin_id, str) and plugin_id and level in VALID_PLUGIN_PERMISSIONS
+    }
+
+
+def effective_plugin_permission(plugin_id: str, cfg: dict[str, Any] | None = None) -> str:
+    """Permission applied to a plugin: explicit value, else the global confirmation setting."""
+    cfg = cfg if cfg is not None else storage.get_config()
+    explicit = configured_plugin_permissions(cfg).get(plugin_id)
+    if explicit:
+        return explicit
+    return "ask" if cfg.get("confirm_dangerous_tools", True) else "allow"
 
 _JSON_TYPES: dict[str, tuple[type, ...]] = {
     "string": (str,),
@@ -267,6 +290,8 @@ class PluginManager:
         return self.list_plugins()
 
     def list_plugins(self) -> list[dict[str, Any]]:
+        cfg = storage.get_config()
+        explicit = configured_plugin_permissions(cfg)
         result = []
         for p in self.plugins.values():
             result.append(
@@ -276,6 +301,7 @@ class PluginManager:
                     "description": p.description,
                     "version": p.version,
                     "enabled": p.enabled,
+                    "permission": explicit.get(p.id) or effective_plugin_permission(p.id, cfg),
                     "error": p.error,
                     "file": Path(p.file_path).name,
                     "tools": [
@@ -292,12 +318,21 @@ class PluginManager:
         return result
 
     def get_enabled_tools(self) -> list[LoadedTool]:
-        return list(self.tools.values())
+        cfg = storage.get_config()
+        explicit = configured_plugin_permissions(cfg)
+        allowed: list[LoadedTool] = []
+        for tool in self.tools.values():
+            permission = explicit.get(tool.plugin_id) or effective_plugin_permission(tool.plugin_id, cfg)
+            if permission != "block":
+                allowed.append(tool)
+        return allowed
 
     def _prepare(self, name: str, arguments: dict[str, Any] | None) -> tuple[LoadedTool | None, dict[str, Any], str | None]:
         tool = self.tools.get(name)
         if not tool:
             return None, {}, f"Erreur : l'outil '{name}' est introuvable ou son plugin est désactivé."
+        if effective_plugin_permission(tool.plugin_id) == "block":
+            return None, {}, f"Erreur : le plugin '{tool.plugin_id}' est bloqué par les permissions."
         args, problem = coerce_and_validate(tool.parameters, arguments or {})
         if problem:
             return tool, args, f"Erreur : arguments invalides pour '{name}' : {problem}."

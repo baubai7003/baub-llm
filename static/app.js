@@ -9,6 +9,9 @@ const state = {
   conversations: [],
   activeConvId: null,
   activeAbortController: null,
+  activeRunId: null,
+  cancelRequested: false,
+  showArchived: false,
   profiles: [],
   pendingAttachments: [],
   usageStats: null,
@@ -55,6 +58,7 @@ function showStatus(el, text, isError = false) {
 function getActiveConversation() {
   return (
     state.conversations.find((c) => c.id === state.activeConvId) ||
+    state.conversations.find((c) => !c.archived) ||
     state.conversations[0] ||
     null
   );
@@ -384,80 +388,279 @@ function renderConversations() {
   const active = getActiveConversation();
   if (active) state.activeConvId = active.id;
 
-  const query = (document.getElementById("conv-search")?.value || "").trim().toLowerCase();
-  const visible = query
-    ? state.conversations.filter(
-        (c) =>
-          (c.title || "").toLowerCase().includes(query) ||
-          (c.messages || []).some((m) => (m.content || "").toLowerCase().includes(query))
-      )
-    : state.conversations;
-  if (query && visible.length === 0) {
-    const empty = document.createElement("li");
-    empty.className = "conv-empty";
-    empty.textContent = "Aucune discussion ne correspond.";
-    ul.appendChild(empty);
+  const rawQuery = (document.getElementById("conv-search")?.value || "").trim();
+  const query = foldSearchText(rawQuery);
+
+  if (query) {
+    const matches = state.conversations.filter((c) => conversationMatches(c, query));
+    if (matches.length === 0) {
+      const empty = document.createElement("li");
+      empty.className = "conv-empty";
+      empty.textContent = "Aucune discussion ne correspond.";
+      ul.appendChild(empty);
+      return;
+    }
+    sortByPinned(matches).forEach((c) => ul.appendChild(buildConversationItem(c, query)));
+    return;
   }
 
-  visible.forEach((c) => {
-    const li = document.createElement("li");
-    li.className = `conv-item ${c.id === state.activeConvId ? "active" : ""}`;
+  const activeList = sortByPinned(state.conversations.filter((c) => !c.archived));
+  const archivedList = sortByPinned(state.conversations.filter((c) => c.archived));
 
-    const span = document.createElement("span");
-    span.className = "conv-title";
-    span.textContent = c.title || "Discussion";
-    span.onclick = () => {
-      state.activeConvId = c.id;
+  if (activeList.length === 0) {
+    const empty = document.createElement("li");
+    empty.className = "conv-empty";
+    empty.textContent = "Aucune discussion active.";
+    ul.appendChild(empty);
+  }
+  activeList.forEach((c) => ul.appendChild(buildConversationItem(c, query)));
+
+  if (archivedList.length > 0) {
+    if (active && active.archived) state.showArchived = true;
+    const headerLi = document.createElement("li");
+    headerLi.className = "conv-archive-header";
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "conv-archive-toggle";
+    toggle.setAttribute("aria-expanded", state.showArchived ? "true" : "false");
+    const caret = document.createElement("span");
+    caret.className = "conv-archive-caret";
+    caret.textContent = state.showArchived ? "▾" : "▸";
+    const label = document.createElement("span");
+    label.textContent = `Archivées (${archivedList.length})`;
+    toggle.append(caret, label);
+    toggle.onclick = () => {
+      state.showArchived = !state.showArchived;
+      renderConversations();
+    };
+    headerLi.appendChild(toggle);
+    ul.appendChild(headerLi);
+
+    if (state.showArchived) {
+      archivedList.forEach((c) => ul.appendChild(buildConversationItem(c, query)));
+    }
+  }
+}
+
+function foldSearchText(text) {
+  return String(text || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+}
+
+function foldWithMap(text) {
+  const raw = String(text || "");
+  let folded = "";
+  const starts = [];
+  for (let i = 0; i < raw.length; i++) {
+    const part = raw[i].normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    for (let j = 0; j < part.length; j++) {
+      folded += part[j];
+      starts.push(i);
+    }
+  }
+  starts.push(raw.length);
+  return { folded, starts };
+}
+
+function buildExcerpt(text, query) {
+  const raw = String(text || "").replace(/\s+/g, " ").trim();
+  if (!raw) return null;
+  const { folded, starts } = foldWithMap(raw);
+  const idx = folded.indexOf(query);
+  if (idx < 0) return null;
+  const start = starts[idx];
+  const end = starts[Math.min(idx + query.length, starts.length - 1)];
+  const from = Math.max(0, start - 38);
+  const to = Math.min(raw.length, end + 74);
+  return `${from > 0 ? "…" : ""}${raw.slice(from, to).trim()}${to < raw.length ? "…" : ""}`;
+}
+
+function conversationMatches(conv, query) {
+  if (foldSearchText(conv.title).includes(query)) return true;
+  return (conv.messages || []).some((m) => foldSearchText(m.content).includes(query));
+}
+
+function sortByPinned(conversations) {
+  return [...conversations].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
+}
+
+function appendHighlightedText(el, text, query) {
+  const raw = String(text || "");
+  if (!query) {
+    el.textContent = raw;
+    return;
+  }
+  const { folded, starts } = foldWithMap(raw);
+  let pos = 0;
+  let searchFrom = 0;
+  let found = false;
+  while (true) {
+    const idx = folded.indexOf(query, searchFrom);
+    if (idx < 0) break;
+    const start = starts[idx];
+    const end = starts[Math.min(idx + query.length, starts.length - 1)];
+    if (end <= start) break;
+    found = true;
+    if (start > pos) el.appendChild(document.createTextNode(raw.slice(pos, start)));
+    const mark = document.createElement("mark");
+    mark.textContent = raw.slice(start, end);
+    el.appendChild(mark);
+    pos = end;
+    searchFrom = idx + query.length;
+  }
+  if (!found) {
+    el.textContent = raw;
+    return;
+  }
+  if (pos < raw.length) el.appendChild(document.createTextNode(raw.slice(pos)));
+}
+
+async function patchConversation(convId, patch) {
+  const data = await api(`/api/conversations/${convId}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+  state.conversations = data.conversations;
+  return data.conversation;
+}
+
+function buildConversationItem(c, query) {
+  const li = document.createElement("li");
+  li.className = `conv-item ${c.id === state.activeConvId ? "active" : ""} ${c.pinned ? "pinned" : ""} ${
+    c.archived ? "archived" : ""
+  }`;
+
+  const main = document.createElement("div");
+  main.className = "conv-main";
+  main.onclick = () => {
+    state.activeConvId = c.id;
+    renderConversations();
+    renderMessages();
+  };
+
+  const titleRow = document.createElement("div");
+  titleRow.className = "conv-title-row";
+  if (c.pinned) {
+    const pinMark = document.createElement("span");
+    pinMark.className = "conv-pin-mark";
+    pinMark.textContent = "★";
+    pinMark.title = "Discussion épinglée";
+    titleRow.appendChild(pinMark);
+  }
+  const span = document.createElement("span");
+  span.className = "conv-title";
+  appendHighlightedText(span, c.title || "Discussion", query);
+  titleRow.appendChild(span);
+  if (c.archived) {
+    const badge = document.createElement("span");
+    badge.className = "conv-badge";
+    badge.textContent = "Archivée";
+    titleRow.appendChild(badge);
+  }
+  main.appendChild(titleRow);
+
+  if (query) {
+    let excerpt = null;
+    for (const m of c.messages || []) {
+      excerpt = buildExcerpt(m.content, query);
+      if (excerpt) break;
+    }
+    if (excerpt) {
+      const snippet = document.createElement("div");
+      snippet.className = "conv-snippet";
+      appendHighlightedText(snippet, excerpt, query);
+      main.appendChild(snippet);
+    }
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "conv-actions";
+
+  const pinBtn = document.createElement("button");
+  pinBtn.type = "button";
+  pinBtn.className = `conv-act-btn ${c.pinned ? "active" : ""}`;
+  pinBtn.textContent = c.pinned ? "★" : "☆";
+  pinBtn.title = c.pinned ? "Désépingler" : "Épingler";
+  pinBtn.setAttribute("aria-label", pinBtn.title);
+  pinBtn.onclick = async (e) => {
+    e.stopPropagation();
+    try {
+      await patchConversation(c.id, { pinned: !c.pinned });
+      renderConversations();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  };
+
+  const renameBtn = document.createElement("button");
+  renameBtn.className = "conv-act-btn";
+  renameBtn.textContent = "✎";
+  renameBtn.title = "Renommer";
+  renameBtn.setAttribute("aria-label", "Renommer la discussion");
+  renameBtn.onclick = async (e) => {
+    e.stopPropagation();
+    const nextTitle = window.prompt("Nouveau titre de la discussion :", c.title || "");
+    if (!nextTitle || !nextTitle.trim()) return;
+    try {
+      await patchConversation(c.id, { title: nextTitle.trim() });
+      renderConversations();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  };
+
+  const archiveBtn = document.createElement("button");
+  archiveBtn.type = "button";
+  archiveBtn.className = "conv-act-btn";
+  archiveBtn.title = c.archived ? "Restaurer la discussion" : "Archiver la discussion";
+  archiveBtn.setAttribute("aria-label", archiveBtn.title);
+  archiveBtn.innerHTML = c.archived
+    ? '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>'
+    : '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v13H4z"/><path d="M3 3h18v4H3z"/><path d="M10 11h4"/></svg>';
+  archiveBtn.onclick = async (e) => {
+    e.stopPropagation();
+    try {
+      const nextArchived = !c.archived;
+      await patchConversation(c.id, { archived: nextArchived });
+      if (nextArchived && state.activeConvId === c.id) {
+        const next = state.conversations.find((x) => !x.archived) || null;
+        state.activeConvId = next?.id || null;
+      } else if (!nextArchived) {
+        state.showArchived = true;
+      }
       renderConversations();
       renderMessages();
-    };
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  };
 
-    const actions = document.createElement("div");
-    actions.className = "conv-actions";
-
-    const renameBtn = document.createElement("button");
-    renameBtn.className = "conv-act-btn";
-    renameBtn.textContent = "✎";
-    renameBtn.title = "Renommer";
-    renameBtn.onclick = async (e) => {
-      e.stopPropagation();
-      const nextTitle = window.prompt("Nouveau titre de la discussion :", c.title || "");
-      if (!nextTitle || !nextTitle.trim()) return;
-      try {
-        const data = await api(`/api/conversations/${c.id}`, {
-          method: "PATCH",
-          body: JSON.stringify({ title: nextTitle.trim() }),
-        });
-        state.conversations = data.conversations;
-        renderConversations();
-      } catch (err) {
-        showToast(err.message, true);
+  const delBtn = document.createElement("button");
+  delBtn.className = "conv-del";
+  delBtn.textContent = "✕";
+  delBtn.title = "Supprimer";
+  delBtn.setAttribute("aria-label", "Supprimer la discussion");
+  delBtn.onclick = async (e) => {
+    e.stopPropagation();
+    try {
+      const data = await api(`/api/conversations/${c.id}`, { method: "DELETE" });
+      state.conversations = data.conversations;
+      if (state.activeConvId === c.id) {
+        const next = state.conversations.find((x) => !x.archived) || state.conversations[0] || null;
+        state.activeConvId = next?.id || null;
       }
-    };
+      renderConversations();
+      renderMessages();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  };
 
-    const delBtn = document.createElement("button");
-    delBtn.className = "conv-del";
-    delBtn.textContent = "✕";
-    delBtn.title = "Supprimer";
-    delBtn.onclick = async (e) => {
-      e.stopPropagation();
-      try {
-        const data = await api(`/api/conversations/${c.id}`, { method: "DELETE" });
-        state.conversations = data.conversations;
-        if (state.activeConvId === c.id) {
-          state.activeConvId = state.conversations[0]?.id || null;
-        }
-        renderConversations();
-        renderMessages();
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    };
-
-    actions.append(renameBtn, delBtn);
-    li.append(span, actions);
-    ul.appendChild(li);
-  });
+  actions.append(pinBtn, renameBtn, archiveBtn, delBtn);
+  li.append(main, actions);
+  return li;
 }
 
 function renderModelSelect() {
@@ -871,6 +1074,7 @@ function buildWelcomeElement() {
     <p class="welcome-tip">
       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
       Joignez un PDF, un document ou une image avec le trombone, ou lancez une tâche rapide via le menu ⋯ en haut à droite.
+      Astuce : Ctrl+K recherche dans les discussions, Ctrl+N en ouvre une nouvelle.
     </p>
   `;
   wrap.querySelectorAll("[data-goto]").forEach((btn) => {
@@ -1673,11 +1877,50 @@ function renderPluginsView() {
     toolsDiv.textContent =
       p.tools && p.tools.length > 0
         ? "Outils : " +
-          p.tools.map((t) => (t.dangerous ? `${t.name} (sensible)` : t.name)).join(", ") +
-          (p.tools.some((t) => t.dangerous) ? " — les outils sensibles demandent une confirmation" : "")
+          p.tools.map((t) => (t.dangerous ? `${t.name} (sensible)` : t.name)).join(", ")
         : "Aucun outil déclaré.";
 
-    box.append(top, desc, toolsDiv);
+    const permRow = document.createElement("div");
+    permRow.className = "plugin-perm-row";
+    const permLabel = document.createElement("label");
+    const permId = `plugin-perm-${p.id}`;
+    permLabel.htmlFor = permId;
+    permLabel.textContent = "Permission";
+    const permSelect = document.createElement("select");
+    permSelect.id = permId;
+    permSelect.disabled = Boolean(p.error);
+    const defaultPermission = state.config.confirm_dangerous_tools !== false ? "ask" : "allow";
+    const currentPermission = p.permission || (state.config.plugin_permissions || {})[p.id] || defaultPermission;
+    [
+      ["ask", "Demander (outils sensibles)"],
+      ["allow", "Autoriser sans confirmation"],
+      ["block", "Bloquer"],
+    ].forEach(([value, text]) => {
+      const opt = document.createElement("option");
+      opt.value = value;
+      opt.textContent = text;
+      if (value === currentPermission) opt.selected = true;
+      permSelect.appendChild(opt);
+    });
+    permSelect.onchange = async () => {
+      const next = { ...(state.config.plugin_permissions || {}), [p.id]: permSelect.value };
+      try {
+        const res = await api("/api/config", {
+          method: "POST",
+          body: JSON.stringify({ plugin_permissions: next }),
+        });
+        state.config = res.config;
+        state.plugins = res.plugins;
+        renderPluginsView();
+        showToast("Permission du plugin mise à jour.");
+      } catch (err) {
+        showToast(err.message, true);
+        renderPluginsView();
+      }
+    };
+    permRow.append(permLabel, permSelect);
+
+    box.append(top, desc, toolsDiv, permRow);
     container.appendChild(box);
   });
 }
@@ -2148,6 +2391,25 @@ async function sendMessage(overrideText = null, overrideAgent = null, opts = {})
   };
   const controller = new AbortController();
   state.activeAbortController = controller;
+  const runId =
+    window.crypto && typeof window.crypto.randomUUID === "function"
+      ? window.crypto.randomUUID()
+      : `run-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  state.activeRunId = runId;
+  state.cancelRequested = false;
+  let interruptedPushed = false;
+  const pushInterrupted = () => {
+    if (interruptedPushed || !conv || (!liveMsg.content && liveMsg.steps.length === 0)) return;
+    interruptedPushed = true;
+    conv.messages.push({
+      role: "assistant",
+      content: liveMsg.content,
+      steps: liveMsg.steps,
+      model_name: liveMsg.model_name,
+      interrupted: true,
+      local: true,
+    });
+  };
 
   try {
     const res = await fetch("/api/chat/stream", {
@@ -2162,6 +2424,7 @@ async function sendMessage(overrideText = null, overrideAgent = null, opts = {})
         attachment_ids: pending.map((a) => a.id),
         regenerate: isRegenerate,
         edit_index: isEdit ? opts.editIndex : null,
+        run_id: runId,
       }),
     });
 
@@ -2203,6 +2466,7 @@ async function sendMessage(overrideText = null, overrideAgent = null, opts = {})
           conv.id = evt.conversation_id;
           conv.title = evt.title;
           state.activeConvId = evt.conversation_id;
+          if (evt.run_id) state.activeRunId = evt.run_id;
           renderConversations();
         } else if (evt.type === "step_start") {
           pendingStep = { tool: evt.tool, arguments: evt.arguments || {}, status: "running" };
@@ -2235,21 +2499,17 @@ async function sendMessage(overrideText = null, overrideAgent = null, opts = {})
         }
       }
     }
+    if (state.cancelRequested && !completedConvId) {
+      pushInterrupted();
+    }
     if (wasEmptyConversation && completedConvId) {
       autoTitleConversation(completedConvId, modelId);
     }
   } catch (err) {
     if (err.name === "AbortError") {
-      if (conv && (liveMsg.content || liveMsg.steps.length)) {
-        conv.messages.push({
-          role: "assistant",
-          content: liveMsg.content,
-          steps: liveMsg.steps,
-          model_name: liveMsg.model_name,
-          interrupted: true,
-          local: true,
-        });
-      }
+      pushInterrupted();
+    } else if (state.cancelRequested) {
+      pushInterrupted();
     } else if (conv) {
       conv.messages.push({ role: "assistant", content: `Erreur : ${err.message}`, local: true });
     }
@@ -2257,6 +2517,8 @@ async function sendMessage(overrideText = null, overrideAgent = null, opts = {})
     if (pendingRender !== null) cancelAnimationFrame(pendingRender);
     state.busy = false;
     state.activeAbortController = null;
+    state.activeRunId = null;
+    state.cancelRequested = false;
     sendBtn.disabled = false;
     sendBtn.textContent = "Envoyer";
     stopBtn.classList.add("hidden");
@@ -2282,10 +2544,23 @@ async function autoTitleConversation(convId, modelId) {
   }
 }
 
-document.getElementById("stop-btn").addEventListener("click", () => {
-  if (state.activeAbortController) {
-    state.activeAbortController.abort();
+document.getElementById("stop-btn").addEventListener("click", async () => {
+  const controller = state.activeAbortController;
+  const runId = state.activeRunId;
+  state.cancelRequested = true;
+  if (runId) {
+    try {
+      await fetch("/api/chat/cancel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ run_id: runId }),
+        keepalive: true,
+      });
+    } catch {
+      // L'arrêt côté client reste appliqué même si l'API n'est pas joignable.
+    }
   }
+  if (controller) controller.abort();
 });
 
 document.getElementById("chat-form").addEventListener("submit", (e) => {
@@ -2360,15 +2635,38 @@ document.getElementById("agent-toggle").addEventListener("change", async (e) => 
   }
 });
 
-document.getElementById("new-chat-btn").addEventListener("click", async () => {
+async function createNewConversation() {
   try {
     const res = await api("/api/conversations", { method: "POST" });
     state.conversations = res.conversations;
     state.activeConvId = res.conversation.id;
+    state.showArchived = false;
+    const search = document.getElementById("conv-search");
+    if (search) search.value = "";
     renderConversations();
     renderMessages();
+    const input = document.getElementById("chat-input");
+    if (input) input.focus();
   } catch (err) {
     showToast(err.message, true);
+  }
+}
+
+document.getElementById("new-chat-btn").addEventListener("click", createNewConversation);
+
+document.addEventListener("keydown", (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+  const key = (e.key || "").toLowerCase();
+  if (key === "k") {
+    e.preventDefault();
+    const search = document.getElementById("conv-search");
+    if (search) {
+      search.focus();
+      search.select();
+    }
+  } else if (key === "n") {
+    e.preventDefault();
+    createNewConversation();
   }
 });
 
@@ -2668,6 +2966,8 @@ document.getElementById("settings-form").addEventListener("submit", async (e) =>
       }),
     });
     state.config = res.config;
+    if (res.plugins) state.plugins = res.plugins;
+    renderPluginsView();
     showStatus(msgBox, "Réglages sauvegardés.");
   } catch (err) {
     showStatus(msgBox, err.message, true);

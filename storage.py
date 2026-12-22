@@ -89,6 +89,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "max_agent_steps": 6,
     "max_context_chars": 24000,
     "confirm_dangerous_tools": True,
+    "plugin_permissions": {},
     "gguf_context_size": 4096,
     "memory_enabled": True,
     "check_updates": True,
@@ -296,9 +297,19 @@ def save_tasks(tasks: list[dict[str, Any]]) -> None:
     write_json(TASKS_FILE, tasks)
 
 
+def _normalize_conversation(conv: dict[str, Any]) -> dict[str, Any]:
+    if "pinned" not in conv:
+        conv = {**conv, "pinned": False}
+    if "archived" not in conv:
+        conv = {**conv, "archived": False}
+    return conv
+
+
 def get_conversations() -> list[dict[str, Any]]:
     ensure_dirs()
-    return attachments.hydrate_conversations(read_json(CONVERSATIONS_FILE, []))
+    raw = read_json(CONVERSATIONS_FILE, [])
+    conversations = [_normalize_conversation(c) for c in raw if isinstance(c, dict)]
+    return attachments.hydrate_conversations(conversations)
 
 
 def save_conversations(conversations: list[dict[str, Any]]) -> None:
@@ -334,6 +345,8 @@ def create_conversation(title: str = "Nouvelle discussion") -> dict[str, Any]:
         "id": uuid.uuid4().hex[:12],
         "title": title,
         "created_at": datetime.now().isoformat(timespec="seconds"),
+        "pinned": False,
+        "archived": False,
         "messages": [],
     }
     conversations.insert(0, conv)

@@ -643,3 +643,123 @@ def test_appearance_config_defaults_and_updates(client):
     assert client.post("/api/config", json={"theme_accent": "pink"}).status_code == 422
     assert client.post("/api/config", json={"theme_variant": "fancy"}).status_code == 422
     assert client.post("/api/config", json={"ui_density": "tiny"}).status_code == 422
+
+
+def test_conversation_pin_archive_and_rename(client):
+    import storage
+
+    conv = client.post("/api/conversations").json()["conversation"]
+    assert conv["pinned"] is False and conv["archived"] is False
+    cid = conv["id"]
+
+    r = client.patch(f"/api/conversations/{cid}", json={"pinned": True})
+    assert r.status_code == 200
+    assert r.json()["conversation"]["pinned"] is True
+    assert next(c for c in r.json()["conversations"] if c["id"] == cid)["pinned"] is True
+
+    r = client.patch(f"/api/conversations/{cid}", json={"archived": True})
+    assert r.status_code == 200
+    updated = r.json()["conversation"]
+    assert updated["archived"] is True and updated["pinned"] is True
+
+    r = client.patch(f"/api/conversations/{cid}", json={"title": "  Mon titre  "})
+    assert r.status_code == 200 and r.json()["conversation"]["title"] == "Mon titre"
+    assert client.patch(f"/api/conversations/{cid}", json={"title": "  "}).status_code == 400
+    assert client.patch(f"/api/conversations/{cid}", json={}).status_code == 400
+    assert client.patch("/api/conversations/inconnue", json={"pinned": True}).status_code == 404
+
+    stored = next(c for c in storage.get_conversations() if c["id"] == cid)
+    assert stored["pinned"] is True and stored["archived"] is True and stored["title"] == "Mon titre"
+
+
+def test_old_conversations_get_pin_archive_defaults(client):
+    import json
+
+    import storage
+
+    storage.CONVERSATIONS_FILE.write_text(
+        json.dumps([{"id": "ancienne", "title": "Ancienne", "messages": []}]), encoding="utf-8"
+    )
+    old = next(c for c in client.get("/api/state").json()["conversations"] if c["id"] == "ancienne")
+    assert old["pinned"] is False and old["archived"] is False
+
+
+def test_plugin_permissions_config_and_chat_kwargs(client, isolated_storage, monkeypatch):
+    import app as app_module
+    import storage
+
+    storage.PLUGINS_DIR.mkdir(parents=True, exist_ok=True)
+    for pid in ("calculator", "web_fetch"):
+        (storage.PLUGINS_DIR / f"{pid}.py").write_text(
+            f'PLUGIN_INFO = {{"id": "{pid}", "name": "{pid}"}}\nTOOLS = []\n', encoding="utf-8"
+        )
+    client.post("/api/plugins/reload")
+    assert client.get("/api/state").json()["config"]["plugin_permissions"] == {}
+    r = client.post("/api/config", json={"plugin_permissions": {"calculator": "allow", "web_fetch": "block"}})
+    assert r.status_code == 200
+    assert r.json()["config"]["plugin_permissions"] == {"calculator": "allow", "web_fetch": "block"}
+    plugins = {p["id"]: p for p in r.json()["plugins"]}
+    assert plugins["calculator"]["permission"] == "allow"
+    assert plugins["web_fetch"]["permission"] == "block"
+    assert client.post("/api/config", json={"plugin_permissions": {"calculator": "invalid"}}).status_code == 422
+
+    captured = {}
+
+    async def fake_run(**kwargs):
+        captured.update(kwargs)
+        return {"reply": "ok", "steps": [], "usage": None}
+
+    monkeypatch.setattr(app_module, "run_agent_chat", fake_run)
+    client.post("/api/chat", json={"message": "bonjour", "use_agent": False})
+    assert captured["plugin_permissions"] == {"calculator": "allow", "web_fetch": "block"}
+
+
+def test_cancel_endpoint_validation(client):
+    assert client.post("/api/chat/cancel", json={}).status_code == 400
+    r = client.post("/api/chat/cancel", json={"run_id": "inconnu"})
+    assert r.status_code == 200 and r.json()["cancelled"] == 0
+
+
+def test_cancel_running_stream_saves_partial_reply(client, monkeypatch):
+    import asyncio
+    import threading
+    import time
+
+    import app as app_module
+
+    async def slow_stream(**kwargs):
+        yield {"type": "token", "content": "Début de réponse"}
+        await asyncio.sleep(10)
+        yield {"type": "done", "reply": "Début de réponse", "steps": [], "usage": None}
+
+    monkeypatch.setattr(app_module, "run_agent_stream", slow_stream)
+    result = {}
+
+    def consume():
+        try:
+            with client.stream(
+                "POST", "/api/chat/stream", json={"message": "long", "use_agent": False, "run_id": "run-test"}
+            ) as resp:
+                result["body"] = "".join(resp.iter_text())
+        except Exception as exc:  # noqa: BLE001 - la coupure du flux est attendue
+            result["error"] = exc
+
+    thread = threading.Thread(target=consume, daemon=True)
+    thread.start()
+    deadline = time.time() + 5
+    while time.time() < deadline and "run-test" not in app_module._ACTIVE_RUNS:
+        time.sleep(0.01)
+    assert "run-test" in app_module._ACTIVE_RUNS
+    time.sleep(0.1)
+
+    r = client.post("/api/chat/cancel", json={"run_id": "run-test"})
+    assert r.status_code == 200 and r.json()["cancelled"] == 1
+    thread.join(timeout=5)
+    assert not thread.is_alive()
+    assert "run-test" not in app_module._ACTIVE_RUNS
+
+    conv = client.get("/api/state").json()["conversations"][0]
+    last = conv["messages"][-1]
+    assert last["role"] == "assistant"
+    assert last["content"] == "Début de réponse"
+    assert last["interrupted"] is True

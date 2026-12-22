@@ -604,6 +604,99 @@ textarea:focus-visible {
   transition: background-color var(--ease);
 }
 
+.conv-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.conv-title-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.conv-pin-mark {
+  color: var(--accent);
+  font-size: 11px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.conv-badge {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.conv-snippet {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conv-title mark,
+.conv-snippet mark {
+  padding: 0 1px;
+  border-radius: 3px;
+  background: var(--primary-soft);
+  color: var(--accent);
+}
+
+.conv-item.archived:not(.active) .conv-title {
+  color: var(--muted);
+}
+
+.conv-item.pinned:not(.active) .conv-title {
+  font-weight: 600;
+}
+
+.conv-archive-header {
+  margin-top: 6px;
+}
+
+.conv-archive-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--ease), color var(--ease);
+}
+
+.conv-archive-toggle:hover {
+  background: var(--surface-alt);
+  color: var(--text);
+}
+
+.conv-archive-caret {
+  width: 10px;
+  font-size: 10px;
+  line-height: 1;
+  text-align: center;
+}
+
 .conv-item:hover {
   background: var(--surface-alt);
 }
@@ -625,16 +718,22 @@ textarea:focus-visible {
 }
 
 .conv-actions {
-  display: flex;
+  display: none;
   align-items: center;
   gap: 1px;
-  opacity: 0.55;
-  transition: opacity var(--ease);
+  flex-shrink: 0;
 }
 
 .conv-item:hover .conv-actions,
-.conv-item:focus-within .conv-actions {
-  opacity: 1;
+.conv-item:focus-within .conv-actions,
+.conv-item.active .conv-actions {
+  display: flex;
+}
+
+@media (hover: none) {
+  .conv-actions {
+    display: flex;
+  }
 }
 
 .conv-act-btn,
@@ -656,6 +755,15 @@ textarea:focus-visible {
 .conv-act-btn:hover {
   background: var(--surface);
   color: var(--accent);
+}
+
+.conv-act-btn.active {
+  color: var(--accent);
+}
+
+.conv-act-btn .icon {
+  width: 13px;
+  height: 13px;
 }
 
 .conv-del:hover {
@@ -1956,6 +2064,45 @@ hr {
   color: var(--muted);
   margin-top: 4px;
   line-height: 1.5;
+}
+
+.plugin-perm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.plugin-perm-row label {
+  flex-shrink: 0;
+  font-weight: 600;
+}
+
+.plugin-perm-row select {
+  max-width: min(240px, 100%);
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color var(--ease), box-shadow var(--ease);
+}
+
+.plugin-perm-row select:hover {
+  border-color: var(--border-strong);
+}
+
+.plugin-perm-row select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .row-actions {

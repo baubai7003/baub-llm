@@ -1,5 +1,7 @@
 import asyncio
 
+import pytest
+
 import agent
 from plugin_manager import LoadedTool
 
@@ -307,3 +309,77 @@ def test_history_budget_shrinks_for_small_context():
     assert agent._history_budget(24000, None) == 24000
     assert agent._history_budget(24000, 4096) < 7000
     assert agent._history_budget(24000, 32768) == 24000
+
+
+# ---- Permissions par plugin ----
+
+
+async def _stream_events(**kwargs):
+    return [e async for e in agent.run_agent_stream({}, [], "salut", "", **kwargs)]
+
+
+def test_plugin_permission_allow_skips_confirmation(monkeypatch):
+    manager = _patch_dangerous(monkeypatch, [DANGEROUS_CALL, "Fait."])
+    events = asyncio.run(_stream_events(confirm_dangerous=True, plugin_permissions={"t": "allow"}))
+    assert not any(e["type"] == "confirm" for e in events)
+    assert manager.calls == [("danger", {"x": 1})]
+    assert next(e for e in events if e["type"] == "step")["step"]["status"] == "ok"
+
+
+def test_plugin_permission_block_refuses_without_running(monkeypatch):
+    manager = _patch_dangerous(monkeypatch, [DANGEROUS_CALL, "Compris."])
+    events = asyncio.run(_stream_events(confirm_dangerous=True, plugin_permissions={"t": "block"}))
+    assert manager.calls == []
+    step = next(e for e in events if e["type"] == "step")["step"]
+    assert step["status"] == "refused" and "bloqué" in step["result"]
+    assert not any(e["type"] == "confirm" for e in events)
+
+
+def test_plugin_permission_ask_confirms_even_if_global_confirmation_off(monkeypatch):
+    manager = _patch_dangerous(monkeypatch, [DANGEROUS_CALL, "Fait."])
+
+    async def run():
+        events = []
+        async for e in agent.run_agent_stream(
+            {}, [], "salut", "", confirm_dangerous=False, plugin_permissions={"t": "ask"}
+        ):
+            events.append(e)
+            if e["type"] == "confirm":
+                assert agent.broker.resolve(e["id"], True, False)
+        return events
+
+    events = asyncio.run(run())
+    assert any(e["type"] == "confirm" for e in events)
+    assert manager.calls == [("danger", {"x": 1})]
+
+
+def test_non_dangerous_tool_stays_direct_with_ask_permission(monkeypatch):
+    manager = _patch(monkeypatch, ['<tool_call>{"name": "echo", "arguments": {}}</tool_call>', "Ok."])
+    events = asyncio.run(_stream_events(confirm_dangerous=True, plugin_permissions={"t": "ask"}))
+    assert not any(e["type"] == "confirm" for e in events)
+    assert manager.calls == [("echo", {})]
+
+
+def test_cancelling_stream_while_waiting_confirmation_discards_prompt(monkeypatch):
+    manager = _patch_dangerous(monkeypatch, [DANGEROUS_CALL, "Jamais."])
+
+    async def scenario():
+        seen = []
+
+        async def consume():
+            async for event in agent.run_agent_stream({}, [], "salut", ""):
+                seen.append(event)
+
+        task = asyncio.create_task(consume())
+        for _ in range(200):
+            if any(e["type"] == "confirm" for e in seen):
+                break
+            await asyncio.sleep(0.01)
+        assert any(e["type"] == "confirm" for e in seen)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+    assert manager.calls == []
+    assert agent.broker._pending == {}

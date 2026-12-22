@@ -100,7 +100,7 @@ async def lifespan(_app: FastAPI):
     await close_http_client()
 
 
-app = FastAPI(title="Baub LLM", version="1.7.0", lifespan=lifespan)
+app = FastAPI(title="Baub LLM", version="1.8.0", lifespan=lifespan)
 
 
 def _hostname(value: str) -> str:
@@ -189,7 +189,15 @@ def _local_model_files_info() -> list[dict[str, Any]]:
 
 def _public_conversations(conversations: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Conversations for the interface (attachment texts removed: they stay on the server)."""
-    return [{**c, "messages": [attachments.public_view(m) for m in c.get("messages", [])]} for c in conversations]
+    return [
+        {
+            "pinned": False,
+            "archived": False,
+            **c,
+            "messages": [attachments.public_view(m) for m in c.get("messages", [])],
+        }
+        for c in conversations
+    ]
 
 
 def _public_conversation(conv: dict[str, Any]) -> dict[str, Any]:
@@ -208,6 +216,29 @@ class PreparedChat:
     # Regenerate / edit: replaces the conversation's messages once the new reply succeeds.
     # Nothing is written to disk before that, so a provider failure leaves the history intact.
     replace_messages: list[dict[str, Any]] | None = None
+
+
+@dataclass
+class _ActiveRun:
+    task: asyncio.Task[Any]
+    conversation_id: str | None
+
+
+_ACTIVE_RUNS: dict[str, _ActiveRun] = {}
+
+
+def _cancel_active_runs(run_id: str | None = None, conversation_id: str | None = None) -> list[str]:
+    """Cancel active streaming runs matching the given run id or conversation id."""
+    cancelled: list[str] = []
+    for key, active in list(_ACTIVE_RUNS.items()):
+        if run_id and key != run_id:
+            continue
+        if not run_id and conversation_id and active.conversation_id != conversation_id:
+            continue
+        if not active.task.done():
+            active.task.cancel()
+            cancelled.append(key)
+    return cancelled
 
 
 async def _prepare_chat_context(req: ChatRequest) -> PreparedChat:
@@ -376,6 +407,7 @@ def _agent_kwargs(prepared: PreparedChat, req: ChatRequest) -> dict[str, Any]:
         "temperature": float(config.get("temperature", 0.7)),
         "max_history_chars": int(config.get("max_context_chars", 24000)),
         "confirm_dangerous": bool(config.get("confirm_dangerous_tools", True)),
+        "plugin_permissions": dict(config.get("plugin_permissions") or {}),
         "user_images": prepared.user_images or [],
     }
 
@@ -406,6 +438,7 @@ class ChatRequest(BaseModel):
     attachment_ids: list[str] = Field(default_factory=list)
     regenerate: bool = False  # redo the last answer
     edit_index: int | None = None  # replace the user message at this index and redo everything after it
+    run_id: str | None = None  # used to cancel this run from the interface
 
 
 class ProfilePayload(BaseModel):
@@ -419,12 +452,19 @@ class ConfirmPayload(BaseModel):
     always: bool = False
 
 
+class CancelPayload(BaseModel):
+    run_id: str | None = None
+    conversation_id: str | None = None
+
+
 class MemoryPayload(BaseModel):
     text: str
 
 
-class ConversationRenamePayload(BaseModel):
-    title: str
+class ConversationUpdatePayload(BaseModel):
+    title: str | None = None
+    pinned: bool | None = None
+    archived: bool | None = None
 
 
 class AutoTitlePayload(BaseModel):
@@ -476,6 +516,7 @@ class ConfigPayload(BaseModel):
     max_agent_steps: int | None = Field(default=None, ge=1, le=15)
     max_context_chars: int | None = Field(default=None, ge=2000, le=400000)
     confirm_dangerous_tools: bool | None = None
+    plugin_permissions: dict[str, Literal["ask", "allow", "block"]] | None = None
     active_profile_id: str | None = None
     memory_enabled: bool | None = None
     gguf_context_size: int | None = Field(default=None, ge=512, le=131072)
@@ -554,39 +595,47 @@ async def api_chat(req: ChatRequest) -> dict[str, Any]:
 
 async def _chat_stream_events(prepared: PreparedChat, req: ChatRequest) -> AsyncIterator[str]:
     """SSE events of /api/chat/stream; saves the partial reply if generation is interrupted."""
-    yield f"data: {json.dumps({'type': 'init', 'conversation_id': prepared.conv_id, 'title': prepared.title}, ensure_ascii=False)}\n\n"
-    partial_text = ""
-    partial_steps: list[dict[str, Any]] = []
-    saved = False
+    run_id = (req.run_id or "").strip()[:64] or uuid.uuid4().hex
+    current_task = asyncio.current_task()
+    if current_task is not None:
+        _ACTIVE_RUNS[run_id] = _ActiveRun(task=current_task, conversation_id=prepared.conv_id)
     try:
-        async for event in run_agent_stream(**_agent_kwargs(prepared, req)):
-            if event["type"] == "token":
-                partial_text += event.get("content", "")
-            elif event["type"] == "step":
-                partial_steps.append(event["step"])
-            if event["type"] == "done":
-                _record_usage(prepared, event.get("usage"))
-                assistant_msg = _assistant_message(prepared, event["reply"], event["steps"], event.get("usage"))
-                conv = _save_assistant_reply(prepared, assistant_msg)
-                saved = True
-                payload = {
-                    "type": "done",
-                    "conversation": _public_conversation(conv) if conv else None,
-                    "usage": event.get("usage"),
-                }
-                yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
-            else:
-                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
-    except (asyncio.CancelledError, GeneratorExit):
-        if not saved and (partial_text or partial_steps):
-            assistant_msg = _assistant_message(prepared, partial_text, partial_steps, None, interrupted=True)
-            _save_assistant_reply(prepared, assistant_msg)
-        raise
-    except ProviderError as exc:
-        yield f"data: {json.dumps({'type': 'error', 'detail': str(exc)}, ensure_ascii=False)}\n\n"
-    except Exception as exc:
-        log.exception("Erreur interne pendant le streaming du chat")
-        yield f"data: {json.dumps({'type': 'error', 'detail': f'Erreur interne : {exc}'}, ensure_ascii=False)}\n\n"
+        yield f"data: {json.dumps({'type': 'init', 'conversation_id': prepared.conv_id, 'title': prepared.title, 'run_id': run_id}, ensure_ascii=False)}\n\n"
+        partial_text = ""
+        partial_steps: list[dict[str, Any]] = []
+        saved = False
+        try:
+            async for event in run_agent_stream(**_agent_kwargs(prepared, req)):
+                if event["type"] == "token":
+                    partial_text += event.get("content", "")
+                elif event["type"] == "step":
+                    partial_steps.append(event["step"])
+                if event["type"] == "done":
+                    _record_usage(prepared, event.get("usage"))
+                    assistant_msg = _assistant_message(prepared, event["reply"], event["steps"], event.get("usage"))
+                    conv = _save_assistant_reply(prepared, assistant_msg)
+                    saved = True
+                    payload = {
+                        "type": "done",
+                        "conversation": _public_conversation(conv) if conv else None,
+                        "usage": event.get("usage"),
+                    }
+                    yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                else:
+                    yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+        except (asyncio.CancelledError, GeneratorExit):
+            if not saved and (partial_text or partial_steps):
+                assistant_msg = _assistant_message(prepared, partial_text, partial_steps, None, interrupted=True)
+                _save_assistant_reply(prepared, assistant_msg)
+            raise
+        except ProviderError as exc:
+            yield f"data: {json.dumps({'type': 'error', 'detail': str(exc)}, ensure_ascii=False)}\n\n"
+        except Exception as exc:
+            log.exception("Erreur interne pendant le streaming du chat")
+            yield f"data: {json.dumps({'type': 'error', 'detail': f'Erreur interne : {exc}'}, ensure_ascii=False)}\n\n"
+    finally:
+        if current_task is not None and (_ACTIVE_RUNS.get(run_id) is None or _ACTIVE_RUNS[run_id].task is current_task):
+            _ACTIVE_RUNS.pop(run_id, None)
 
 
 @app.post("/api/chat/stream")
@@ -689,6 +738,15 @@ async def api_chat_confirm(payload: ConfirmPayload) -> dict[str, Any]:
     return {"ok": True}
 
 
+@app.post("/api/chat/cancel")
+async def api_chat_cancel(payload: CancelPayload) -> dict[str, Any]:
+    """Cancel a running streamed generation (and any pending confirmation of that run)."""
+    if not payload.run_id and not payload.conversation_id:
+        raise HTTPException(status_code=400, detail="Identifiant de tâche manquant.")
+    cancelled = _cancel_active_runs(run_id=payload.run_id, conversation_id=payload.conversation_id)
+    return {"cancelled": len(cancelled), "run_ids": cancelled}
+
+
 @app.post("/api/conversations")
 def api_new_conversation() -> dict[str, Any]:
     conv = storage.create_conversation("Nouvelle discussion")
@@ -725,15 +783,22 @@ def api_export_conversation(conv_id: str, format: Literal["md", "json"] = "md"):
 
 
 @app.patch("/api/conversations/{conv_id}")
-def api_rename_conversation(conv_id: str, payload: ConversationRenamePayload) -> dict[str, Any]:
-    title = payload.title.strip()
-    if not title:
-        raise HTTPException(status_code=400, detail="Le titre ne peut pas être vide.")
+def api_update_conversation(conv_id: str, payload: ConversationUpdatePayload) -> dict[str, Any]:
+    if payload.title is None and payload.pinned is None and payload.archived is None:
+        raise HTTPException(status_code=400, detail="Aucune modification demandée.")
     conversations = storage.get_conversations()
     conv = next((c for c in conversations if c["id"] == conv_id), None)
     if not conv:
         raise HTTPException(status_code=404, detail="Discussion introuvable.")
-    conv["title"] = title[:80]
+    if payload.title is not None:
+        title = payload.title.strip()
+        if not title:
+            raise HTTPException(status_code=400, detail="Le titre ne peut pas être vide.")
+        conv["title"] = title[:80]
+    if payload.pinned is not None:
+        conv["pinned"] = bool(payload.pinned)
+    if payload.archived is not None:
+        conv["archived"] = bool(payload.archived)
     storage.save_conversations(conversations)
     return {"conversation": _public_conversation(conv), "conversations": _public_conversations(conversations)}
 
@@ -1100,6 +1165,13 @@ def api_update_config(payload: ConfigPayload) -> dict[str, Any]:
         cfg["gguf_context_size"] = payload.gguf_context_size
     if payload.confirm_dangerous_tools is not None:
         cfg["confirm_dangerous_tools"] = payload.confirm_dangerous_tools
+    if payload.plugin_permissions is not None:
+        cleaned_permissions: dict[str, str] = {}
+        for plugin_id, level in payload.plugin_permissions.items():
+            key = str(plugin_id).strip()
+            if key and level in ("ask", "allow", "block"):
+                cleaned_permissions[key] = level
+        cfg["plugin_permissions"] = cleaned_permissions
     if payload.max_context_chars is not None:
         cfg["max_context_chars"] = payload.max_context_chars
     if payload.enabled_plugins is not None:

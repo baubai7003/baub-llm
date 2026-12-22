@@ -107,3 +107,38 @@ def test_dangerous_flag_is_read_even_for_disabled_plugin(isolated_storage):
     storage.save_config(cfg)
     manager = pm.PluginManager()
     assert manager.reload()[0]["tools"][0]["dangerous"] is True
+
+
+def test_blocked_plugin_is_hidden_and_refused(isolated_storage):
+    _write_plugin(storage.PLUGINS_DIR, "p3", SIDE_EFFECT % "p3")
+    cfg = storage.get_config()
+    cfg["enabled_plugins"] = ["p3"]
+    cfg["plugin_permissions"] = {"p3": "block"}
+    storage.save_config(cfg)
+    manager = pm.PluginManager()
+    info = manager.reload()
+    assert info[0]["permission"] == "block"
+    assert manager.get_enabled_tools() == []
+    out = asyncio.run(manager.execute_tool_async("hello", {"n": 1}))
+    assert "bloqué" in out
+
+
+def test_plugin_permission_defaults_follow_global_confirmation(isolated_storage):
+    _write_plugin(storage.PLUGINS_DIR, "p4", SIDE_EFFECT % "p4")
+    cfg = storage.get_config()
+    cfg["enabled_plugins"] = ["p4"]
+    cfg["confirm_dangerous_tools"] = False
+    cfg["plugin_permissions"] = {}
+    storage.save_config(cfg)
+    manager = pm.PluginManager()
+    assert manager.reload()[0]["permission"] == "allow"
+    assert [t.name for t in manager.get_enabled_tools()] == ["hello"]
+    assert pm.effective_plugin_permission("p4") == "allow"
+
+    cfg["confirm_dangerous_tools"] = True
+    storage.save_config(cfg)
+    assert pm.effective_plugin_permission("p4") == "ask"
+    cfg["plugin_permissions"] = {"p4": "allow"}
+    storage.save_config(cfg)
+    assert pm.effective_plugin_permission("p4") == "allow"
+    assert manager.list_plugins()[0]["permission"] == "allow"

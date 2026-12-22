@@ -82,7 +82,7 @@ Cliquez ensuite sur **Recharger** dans l'onglet **Plugins** de l'interface.
 
 - Le serveur écoute uniquement sur `127.0.0.1` et refuse les requêtes dont l'hôte ou l'origine ne sont pas locaux (variable `BAUB_ALLOWED_HOSTS` pour ajouter des hôtes autorisés).
 - Un plugin désactivé n'est jamais exécuté ; un plugin activé a accès à tout votre PC : n'activez que des plugins de confiance.
-- Les outils marqués `"dangerous": True` dans leur plugin (écriture de fichier, lecture web, suppression de note) demandent une confirmation dans le chat avant de s'exécuter (réglable dans **Tâches & Réglages**). Ajoutez `"dangerous": True` à tout outil de plugin sensible.
+- Les outils marqués `"dangerous": True` dans leur plugin (écriture de fichier, lecture web, suppression de note) demandent une confirmation dans le chat avant de s'exécuter. Chaque plugin dispose de sa propre permission dans **Plugins** : **Demander** (confirmation pour les outils sensibles), **Autoriser sans confirmation** ou **Bloquer** (outils masqués et refusés). Le réglage global de **Tâches & Réglages** sert de valeur par défaut aux plugins sans permission explicite. Ajoutez `"dangerous": True` à tout outil de plugin sensible.
 - Les arguments des outils sont vérifiés (champs obligatoires, types), chaque outil a un délai maximum de 30 s et ses résultats sont limités à 8000 caractères.
 - Les clés API enregistrées (`models.json`, `brave_api_key` dans `config.json`) sont chiffrées avec Windows DPAPI : illisibles pour un autre compte Windows ou sur un autre PC. Les anciennes clés en clair restent lisibles et sont chiffrées au prochain enregistrement des réglages.
 - La vérification des mises à jour (au démarrage) envoie une requête à l'API GitHub (`api.github.com`) sans aucune donnée personnelle ; elle peut être désactivée dans **Tâches & Réglages** (case « Vérifier au démarrage si une nouvelle version est disponible »).
@@ -142,6 +142,13 @@ Sur ce PC (Ryzen 5 7430U), la roue officielle `llama-cpp-python 0.3.38` pour Win
 ```
 
 En cas d'échec de chargement d'un modèle GGUF, le message d'erreur affiché dans le chat inclut automatiquement le diagnostic du fichier (en-tête GGUF lu localement : architecture, nombre de couches, quantification, fichier incomplet ou module MTP, compatibilité avec le moteur installé, RAM et disque).
+
+## Nouveautés de la version 1.8
+
+- **Barre supérieure allégée** : le sélecteur de modèle, l'interrupteur du mode Agent et le bouton de nouvelle discussion restent visibles ; les profils, badges, tâches rapides et l'export sont regroupés dans le menu **⋯** en haut à droite (fermeture au clic extérieur, avec Échap ou après une action).
+- **Recherche, épinglage et archivage des discussions** : la recherche porte sur les titres et le contenu des messages (insensible aux accents et à la casse) avec extraits surlignés, y compris dans les archives. Les discussions peuvent être épinglées (remontées en tête de liste), renommées ou archivées dans une section repliable, puis restaurées à tout moment.
+- **Raccourcis clavier** : `Ctrl+K` place le curseur dans la recherche, `Ctrl+N` ouvre une nouvelle discussion.
+- **Contrôle de l'agent** : le bouton **Arrêter** interrompt réellement la génération en cours et conserve la réponse partielle avec la mention « Génération interrompue ». Chaque plugin dispose aussi de sa propre permission (**Demander** pour les outils sensibles, **Autoriser sans confirmation** ou **Bloquer**) dans la page **Plugins** ; un plugin bloqué est masqué de l'agent et refusé même s'il est appelé directement.
 
 ## Nouveautés de la version 1.7
 

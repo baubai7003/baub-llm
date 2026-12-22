@@ -52,9 +52,17 @@
       <div class="sidebar-section">
         <div class="section-header">
           <span>Discussions</span>
-          <button id="new-chat-btn" class="btn-small">+ Nouveau</button>
+          <button id="new-chat-btn" class="btn-small" title="Nouvelle discussion (Ctrl+N)" aria-keyshortcuts="Control+N">+ Nouveau</button>
         </div>
-        <input type="search" id="conv-search" class="conv-search" placeholder="Rechercher dans les discussions..." />
+        <input
+          type="search"
+          id="conv-search"
+          class="conv-search"
+          placeholder="Rechercher dans les discussions..."
+          title="Rechercher dans le contenu des discussions (Ctrl+K)"
+          aria-label="Rechercher dans le contenu des discussions"
+          aria-keyshortcuts="Control+K"
+        />
         <ul id="conv-list" class="conv-list"></ul>
       </div>
     </aside>
@@ -281,7 +289,7 @@
           <div>
             <h2>Plugins de l'Agent</h2>
             <p class="hint">
-              Les plugins sont des fichiers Python dans le dossier <code>plugins/</code>. Activez ceux que l'agent peut utiliser.
+              Les plugins sont des fichiers Python dans le dossier <code>plugins/</code>. Activez ceux que l'agent peut utiliser, puis choisissez leur permission : demander confirmation, autoriser ou bloquer.
             </p>
           </div>
           <button id="reload-plugins-btn" class="btn-secondary">Recharger les plugins</button>
@@ -443,7 +451,7 @@
               </label>
               <label class="checkbox-inline">
                 <input type="checkbox" id="s-confirm-tools" checked />
-                <span>Demander confirmation avant les outils sensibles (écriture de fichiers, accès web, suppression de notes)</span>
+                <span>Demander confirmation avant les outils sensibles (écriture de fichiers, accès web, suppression de notes) — valeur par défaut des plugins sans permission explicite</span>
               </label>
               <button type="submit" class="btn-primary">Sauvegarder les réglages</button>
               <div id="settings-msg" class="status-box hidden"></div>
