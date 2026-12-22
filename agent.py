@@ -295,6 +295,12 @@ def _call_key(name: str, args: dict[str, Any]) -> str:
     return name + "|" + json.dumps(args, sort_keys=True, ensure_ascii=False, default=str)
 
 
+def _step_status(approved: bool, result: Any) -> str:
+    if not approved:
+        return "refused"
+    return "error" if str(result or "").lstrip().lower().startswith("erreur") else "ok"
+
+
 @dataclass
 class _ToolCtx:
     enabled_tools: list[LoadedTool]
@@ -307,10 +313,12 @@ class _ToolCtx:
 async def _call_tool(ctx: _ToolCtx, tool_name: str, tool_args: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
     """Run one tool call (with confirmation for sensitive tools).
 
-    Yields "confirm" and "step" events, then a final {"type": "_result", "result": str}.
+    Yields "step_start", "confirm" and "step" events, then a final {"type": "_result", "result": str}.
     Tools run one after the other on purpose: their order can matter.
     """
     key = _call_key(tool_name, tool_args)
+    yield {"type": "step_start", "tool": tool_name, "arguments": tool_args}
+    approved = True
     if key in ctx.seen_calls:
         tool_result = (
             "Cet appel exact a déjà été exécuté : réutilise le résultat précédent "
@@ -325,7 +333,6 @@ async def _call_tool(ctx: _ToolCtx, tool_name: str, tool_args: dict[str, Any]) -
             and getattr(tool_def, "dangerous", False)
             and tool_name not in broker.always_allowed
         )
-        approved = True
         refusal = REFUSED_MESSAGE
         if needs_confirm:
             if not ctx.stream:
@@ -357,6 +364,7 @@ async def _call_tool(ctx: _ToolCtx, tool_name: str, tool_args: dict[str, Any]) -
         "step": len(ctx.steps) + 1,
         "tool": tool_name,
         "arguments": tool_args,
+        "status": _step_status(approved, tool_result),
         "result": tool_result,
     }
     ctx.steps.append(step_entry)
@@ -545,8 +553,9 @@ async def _loop_native(
                     "Erreur : les arguments de l'appel ne sont pas un JSON valide. "
                     "Réessaie avec des arguments corrects."
                 )
+                yield {"type": "step_start", "tool": name, "arguments": {}}
                 ctx.steps.append(
-                    {"step": len(ctx.steps) + 1, "tool": name, "arguments": {}, "result": result}
+                    {"step": len(ctx.steps) + 1, "tool": name, "arguments": {}, "status": "error", "result": result}
                 )
                 yield {"type": "step", "step": ctx.steps[-1]}
             else:

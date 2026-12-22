@@ -146,6 +146,7 @@ En cas d'échec de chargement d'un modèle GGUF, le message d'erreur affiché da
 ## Nouveautés de la version 1.6.1
 
 - **Alerte de mise à jour** : au démarrage, l'application interroge la dernière release GitHub et affiche un bandeau « Version X disponible » avec le lien vers l'installateur (masquable pour cette version ; case « Vérifier au démarrage si une nouvelle version est disponible » dans **Tâches & Réglages**, activée par défaut).
+- **Étapes de l'agent en direct** : en mode agent, chaque appel d'outil apparaît dans le chat dès qu'il démarre (outil, arguments, puis statut : en cours, en attente de confirmation, terminé, erreur ou refusé) avec son résultat ; la carte « Actions de l'agent » reste repliable (ouverte pendant la génération et en cas d'erreur) et indique le nombre d'étapes en échec.
 
 ## Nouveautés de la version 1.6
 

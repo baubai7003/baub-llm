@@ -406,21 +406,67 @@ function renderQuickTasks() {
   });
 }
 
-function buildStepsDetails(steps) {
+const STEP_STATUS_LABELS = {
+  ok: "✅ Terminé",
+  error: "❌ Erreur",
+  refused: "🚫 Refusé",
+  running: "⏳ En cours…",
+  confirm: "⏳ En attente de confirmation",
+};
+
+function formatStepArgs(args) {
+  if (!args || typeof args !== "object" || Object.keys(args).length === 0) return "(aucun argument)";
+  return JSON.stringify(args, null, 2);
+}
+
+function stepStatusOf(s) {
+  if (s.status) return s.status;
+  return String(s.result || "").trim().toLowerCase().startsWith("erreur") ? "error" : "ok";
+}
+
+function buildStepItem(s) {
+  const status = stepStatusOf(s);
+  const item = document.createElement("div");
+  item.className = `step-item step-${status}`;
+
+  const head = document.createElement("div");
+  head.className = "step-head";
+  const label = STEP_STATUS_LABELS[status] || STEP_STATUS_LABELS.ok;
+  head.textContent = s.step
+    ? `${label} · Étape ${s.step} — Outil : ${s.tool || "?"}`
+    : `${label} — Outil : ${s.tool || "?"}`;
+  item.appendChild(head);
+
+  const argsLabel = document.createElement("div");
+  argsLabel.className = "step-label";
+  argsLabel.textContent = "Arguments";
+  const argsPre = document.createElement("pre");
+  argsPre.className = "step-pre";
+  argsPre.textContent = formatStepArgs(s.arguments);
+  item.append(argsLabel, argsPre);
+
+  if (status !== "running" && status !== "confirm" && s.result !== undefined && s.result !== null) {
+    const resLabel = document.createElement("div");
+    resLabel.className = "step-label";
+    resLabel.textContent = status === "error" ? "Erreur" : "Résultat";
+    const resPre = document.createElement("pre");
+    resPre.className = "step-pre";
+    resPre.textContent = String(s.result);
+    item.append(resLabel, resPre);
+  }
+  return item;
+}
+
+function buildStepsDetails(steps, opts = {}) {
   const details = document.createElement("details");
   details.className = "agent-steps";
+  const failed = steps.filter((s) => ["error", "refused"].includes(stepStatusOf(s))).length;
   const summary = document.createElement("summary");
-  summary.textContent = `🔧 Actions de l'agent (${steps.length} étape(s))`;
+  summary.textContent = `🔧 Actions de l'agent (${steps.length} étape(s)${failed ? `, ${failed} en échec` : ""})`;
   details.appendChild(summary);
 
-  steps.forEach((s) => {
-    const item = document.createElement("div");
-    item.className = "step-item";
-    item.textContent = `Étape ${s.step} — Outil : ${s.tool}\nArgs : ${JSON.stringify(
-      s.arguments
-    )}\nRésultat : ${s.result}`;
-    details.appendChild(item);
-  });
+  steps.forEach((s) => details.appendChild(buildStepItem(s)));
+  details.open = opts.open !== undefined ? opts.open : failed > 0;
   return details;
 }
 
@@ -484,7 +530,7 @@ function updateTokenBadge() {
   badge.classList.remove("hidden");
 }
 
-function showConfirmCard(container, evt, scrollBox) {
+function showConfirmCard(container, evt, scrollBox, onDecision) {
   const card = document.createElement("div");
   card.className = "confirm-box";
 
@@ -524,6 +570,7 @@ function showConfirmCard(container, evt, scrollBox) {
             : "✅ Autorisé"
           : "⛔ Refusé";
         actions.remove();
+        if (onDecision) onDecision(approved);
       } catch (err) {
         status.textContent = `Erreur : ${err.message}`;
         showToast(err.message, true);
@@ -1876,6 +1923,8 @@ async function sendMessage(overrideText = null, overrideAgent = null, opts = {})
   const { div: liveDiv, body: liveBody, usageEl: liveUsageEl } = createAssistantMessageElement(liveMsg);
   const liveStartedAt = Date.now();
   liveBody.textContent = useAgent ? "Réflexion / exécution en cours..." : "...";
+  const stepsHolder = document.createElement("div");
+  liveDiv.insertBefore(stepsHolder, liveUsageEl);
   box.appendChild(liveDiv);
   box.scrollTop = box.scrollHeight;
 
@@ -1895,7 +1944,14 @@ async function sendMessage(overrideText = null, overrideAgent = null, opts = {})
     if (stickToBottom) box.scrollTop = box.scrollHeight;
   };
 
-  let liveStepsEl = null;
+  let pendingStep = null;
+  const renderLiveSteps = () => {
+    stepsHolder.innerHTML = "";
+    const all = pendingStep ? [...liveMsg.steps, pendingStep] : [...liveMsg.steps];
+    if (all.length === 0) return;
+    stepsHolder.appendChild(buildStepsDetails(all, { open: true }));
+    box.scrollTop = box.scrollHeight;
+  };
   const controller = new AbortController();
   state.activeAbortController = controller;
 
@@ -1954,15 +2010,23 @@ async function sendMessage(overrideText = null, overrideAgent = null, opts = {})
           conv.title = evt.title;
           state.activeConvId = evt.conversation_id;
           renderConversations();
+        } else if (evt.type === "step_start") {
+          pendingStep = { tool: evt.tool, arguments: evt.arguments || {}, status: "running" };
+          renderLiveSteps();
         } else if (evt.type === "step") {
+          pendingStep = null;
           liveMsg.steps.push(evt.step);
-          if (liveStepsEl) liveStepsEl.remove();
-          liveStepsEl = buildStepsDetails(liveMsg.steps);
-          liveStepsEl.open = true;
-          liveDiv.appendChild(liveStepsEl);
-          box.scrollTop = box.scrollHeight;
+          renderLiveSteps();
         } else if (evt.type === "confirm") {
-          showConfirmCard(liveDiv, evt, box);
+          if (pendingStep) {
+            pendingStep.status = "confirm";
+            renderLiveSteps();
+          }
+          showConfirmCard(liveDiv, evt, box, (approved) => {
+            if (!pendingStep) return;
+            pendingStep.status = approved ? "running" : "refused";
+            renderLiveSteps();
+          });
         } else if (evt.type === "token") {
           liveMsg.content += evt.content || "";
           if (pendingRender === null) pendingRender = requestAnimationFrame(flushLiveRender);
@@ -2091,7 +2155,9 @@ document.getElementById("export-chat-btn").addEventListener("click", () => {
     if (m.steps && m.steps.length > 0) {
       lines.push("<details><summary>Actions de l'agent</summary>\n");
       m.steps.forEach((s) => {
-        lines.push(`- Étape ${s.step} (\`${s.tool}\`) : ${s.result}`);
+        const status = stepStatusOf(s);
+        const mark = status === "error" ? " ❌" : status === "refused" ? " 🚫" : "";
+        lines.push(`- Étape ${s.step} (\`${s.tool}\`)${mark} : ${s.result}`);
       });
       lines.push("\n</details>\n");
     }

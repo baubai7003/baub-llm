@@ -170,6 +170,29 @@ def test_stream_regenerate_failure_keeps_the_previous_answer(env, monkeypatch):
     assert storage.get_conversations()[0]["messages"] == before
 
 
+# ---------------- étapes de l'agent : step_start transmis en direct ----------------
+
+
+def test_stream_forwards_step_start_and_persists_step_status(env, monkeypatch):
+    client, app_module = env
+    step = {"step": 1, "tool": "calculator", "arguments": {"expression": "2+2"}, "status": "ok", "result": "4"}
+
+    async def fake_stream(**kwargs):
+        yield {"type": "step_start", "tool": "calculator", "arguments": {"expression": "2+2"}}
+        yield {"type": "step", "step": step}
+        yield {"type": "token", "content": "4"}
+        yield {"type": "done", "reply": "4", "steps": [step], "usage": None}
+
+    monkeypatch.setattr(app_module, "run_agent_stream", fake_stream)
+    r = client.post("/api/chat/stream", json={"message": "calcule 2+2", "use_agent": True})
+    assert r.status_code == 200
+    events = _sse_events(r.text)
+    assert [e["type"] for e in events] == ["init", "step_start", "step", "token", "done"]
+    assert events[1]["tool"] == "calculator" and events[1]["arguments"] == {"expression": "2+2"}
+    stored = storage.get_conversations()[0]
+    assert stored["messages"][-1]["steps"] == [step]
+
+
 # ---------------- arrêt en cours de génération : réponse partielle sauvegardée ----------------
 
 

@@ -71,7 +71,24 @@ def test_stream_hides_tool_call_but_streams_answer(monkeypatch):
     tokens = "".join(e["content"] for e in events if e["type"] == "token")
     assert "<tool_call" not in tokens
     assert tokens == "Voici la réponse finale."
-    assert [e["type"] for e in events if e["type"] != "token"] == ["step", "done"]
+    assert [e["type"] for e in events if e["type"] != "token"] == ["step_start", "step", "done"]
+    step_start = next(e for e in events if e["type"] == "step_start")
+    assert step_start["tool"] == "echo" and step_start["arguments"] == {}
+    step_event = next(e for e in events if e["type"] == "step")
+    assert step_event["step"]["status"] == "ok"
+
+
+def test_step_status_marks_errors(monkeypatch):
+    manager = _patch(monkeypatch, ['<tool_call>{"name": "echo", "arguments": {"x": 1}}</tool_call>', "Réponse."])
+
+    async def failing_tool(name, args):
+        return "Erreur lors de l'exécution de 'echo' : boom"
+
+    monkeypatch.setattr(manager, "execute_tool_async", failing_tool)
+    events = asyncio.run(_stream_and_answer(False))
+    step = next(e for e in events if e["type"] == "step")["step"]
+    assert step["status"] == "error" and "boom" in step["result"]
+    assert [e["type"] for e in events if e["type"] != "token"] == ["step_start", "step", "done"]
 
 
 def test_repeated_identical_call_is_not_executed_twice(monkeypatch):
@@ -124,7 +141,11 @@ def test_dangerous_tool_runs_after_approval(monkeypatch):
     events = asyncio.run(_stream_and_answer(True))
     confirm = next(e for e in events if e["type"] == "confirm")
     assert confirm["tool"] == "danger" and confirm["arguments"] == {"x": 1}
+    types = [e["type"] for e in events]
+    assert types.index("step_start") < types.index("confirm") < types.index("step")
     assert manager.calls == [("danger", {"x": 1})]
+    step = next(e for e in events if e["type"] == "step")["step"]
+    assert step["status"] == "ok"
     assert events[-1]["type"] == "done" and events[-1]["reply"] == "Fait."
 
 
@@ -133,7 +154,7 @@ def test_dangerous_tool_not_run_after_refusal(monkeypatch):
     events = asyncio.run(_stream_and_answer(False))
     assert manager.calls == []
     step = next(e for e in events if e["type"] == "step")["step"]
-    assert "refusé" in step["result"]
+    assert "refusé" in step["result"] and step["status"] == "refused"
 
 
 def test_always_allow_skips_next_confirmation(monkeypatch):
@@ -154,7 +175,8 @@ def test_confirmation_timeout_cancels_action(monkeypatch):
 
     events = asyncio.run(nobody_answers())
     assert manager.calls == []
-    assert "Aucune réponse" in next(e for e in events if e["type"] == "step")["step"]["result"]
+    step = next(e for e in events if e["type"] == "step")["step"]
+    assert "Aucune réponse" in step["result"] and step["status"] == "refused"
 
 
 def test_dangerous_tool_refused_without_ui(monkeypatch):
@@ -246,6 +268,7 @@ def test_native_invalid_arguments_are_not_executed(monkeypatch):
     )
     result = asyncio.run(agent.run_agent_chat(NATIVE_CFG, [], "salut", ""))
     assert manager.calls == [] and "JSON valide" in result["steps"][0]["result"] and result["reply"] == "Corrigé."
+    assert result["steps"][0]["status"] == "error"
 
 
 def test_native_dangerous_tool_asks_confirmation(monkeypatch):

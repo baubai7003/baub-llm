@@ -560,12 +560,52 @@ body {
 }
 
 .step-item {
-  margin-top: 6px;
-  padding: 8px;
+  margin-top: 8px;
+  padding: 8px 10px;
   background: var(--bg);
+  border: 1px solid var(--border);
   border-radius: 6px;
+}
+
+.step-item.step-error {
+  border-color: var(--status-err-border);
+  background: var(--status-err-bg);
+}
+
+.step-item.step-refused {
+  border-color: #f59e0b;
+}
+
+.step-item.step-running,
+.step-item.step-confirm {
+  border-style: dashed;
+}
+
+.step-head {
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.step-label {
+  margin: 8px 0 2px;
+  font-size: 11px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.step-pre {
+  margin: 0;
+  padding: 6px 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 4px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
   white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow: auto;
 }
 
 .confirm-box {
