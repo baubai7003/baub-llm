@@ -26,7 +26,7 @@ JSON_FILES: dict[str, type] = {
     "memory.json": list,
 }
 _META_NAME = "backup_meta.json"
-_ATTACHMENT_RE = re.compile(r"^attachments/([0-9a-f]{6,40}\.txt)$")
+_ATTACHMENT_RE = re.compile(r"^attachments/([0-9a-f]{6,40}\.(?:txt|png|jpg|webp))$")
 _BACKUP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.zip$")
 
 
@@ -68,8 +68,8 @@ def export_backup() -> dict[str, Any]:
                 zf.write(path, name)
         attachments_dir = data_dir / "attachments"
         if attachments_dir.is_dir():
-            for path in sorted(attachments_dir.glob("*.txt")):
-                if _ATTACHMENT_RE.match(f"attachments/{path.name}"):
+            for path in sorted(attachments_dir.iterdir()):
+                if path.is_file() and _ATTACHMENT_RE.match(f"attachments/{path.name}"):
                     zf.write(path, f"attachments/{path.name}")
     target.write_bytes(buf.getvalue())
     _prune_backups(folder)
@@ -133,9 +133,10 @@ def restore_backup(raw: bytes) -> dict[str, Any]:
     if "conversations.json" in json_payloads:
         folder = data_dir / "attachments"
         folder.mkdir(parents=True, exist_ok=True)
-        for old in folder.glob("*.txt"):
-            with contextlib.suppress(OSError):
-                old.unlink()
+        for old in list(folder.iterdir()):
+            if old.is_file() and _ATTACHMENT_RE.match(f"attachments/{old.name}"):
+                with contextlib.suppress(OSError):
+                    old.unlink()
         for attachment_name, content in attachments:
             (folder / attachment_name).write_bytes(content)
     return {

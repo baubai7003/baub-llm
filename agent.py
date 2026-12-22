@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 
-from attachments import model_text
+from attachments import model_images, model_text
 from plugin_manager import LoadedTool, plugin_manager
 from providers import (
     NativeToolsUnsupported,
@@ -22,6 +22,7 @@ from providers import (
     stream_chat_with_model,
     stream_chat_with_tools,
     supports_native_tools,
+    supports_vision,
 )
 from usage import UsageTracker, usage_var
 
@@ -32,6 +33,7 @@ _TOOL_PREFIX = "<tool_call"
 
 MAX_HISTORY_MESSAGES = 30
 DEFAULT_HISTORY_CHARS = 24000
+MAX_IMAGES_IN_CONTEXT = 6  # most recent images sent to a multimodal model (current message included)
 MAX_INVALID_CALL_RETRIES = 2
 CONFIRM_TIMEOUT_SECONDS = 120.0
 
@@ -161,11 +163,17 @@ def _extract_tool_calls(text: str) -> list[tuple[str, dict[str, Any]]]:
     return calls
 
 
-def _trim_history(history: list[dict[str, Any]], max_chars: int) -> list[dict[str, str]]:
+def _trim_history(
+    history: list[dict[str, Any]],
+    max_chars: int,
+    include_images: bool = True,
+    max_images: int = MAX_IMAGES_IN_CONTEXT,
+) -> list[dict[str, Any]]:
     """Keep the most recent messages that fit in a character budget (~3.5 chars per token)."""
     max_chars = max(1000, int(max_chars))
-    kept: list[dict[str, str]] = []
+    kept: list[dict[str, Any]] = []
     total = 0
+    image_budget = max(0, int(max_images)) if include_images else 0
     for msg in reversed(history[-MAX_HISTORY_MESSAGES:]):
         role = msg.get("role", "user")
         if role not in ("user", "assistant"):
@@ -175,7 +183,15 @@ def _trim_history(history: list[dict[str, Any]], max_chars: int) -> list[dict[st
             content = content[:max_chars] + "…"
         if kept and total + len(content) > max_chars:
             break
-        kept.append({"role": role, "content": content})
+        entry: dict[str, Any] = {"role": role, "content": content}
+        if role == "user" and image_budget > 0:
+            images = model_images(msg)
+            if images:
+                if len(images) > image_budget:
+                    images = images[-image_budget:]
+                entry["images"] = images
+                image_budget -= len(images)
+        kept.append(entry)
         total += len(content)
     kept.reverse()
     while kept and kept[0]["role"] == "assistant":
@@ -197,6 +213,8 @@ def _build_messages(
     enabled_tools: list[LoadedTool],
     max_history_chars: int = DEFAULT_HISTORY_CHARS,
     native: bool = False,
+    user_images: list[dict[str, str]] | None = None,
+    include_images: bool = True,
 ) -> tuple[list[dict[str, Any]], str]:
     """Return the initial messages and the system prompt used for the final synthesis."""
     base_system = system_prompt.strip()
@@ -205,11 +223,24 @@ def _build_messages(
         tools_prompt = _native_tools_prompt() if native else _format_tools_prompt(enabled_tools)
         full_system = f"{base_system}\n\n{tools_prompt}" if base_system else tools_prompt
 
+    remaining = MAX_IMAGES_IN_CONTEXT if include_images else 0
+    current_images = [
+        img for img in (user_images or []) if isinstance(img, dict) and img.get("mime") and img.get("data")
+    ]
+    if len(current_images) > remaining:
+        current_images = current_images[-remaining:] if remaining else []
+    remaining -= len(current_images)
+
     messages: list[dict[str, Any]] = []
     if full_system:
         messages.append({"role": "system", "content": full_system})
-    messages.extend(_trim_history(history, max_history_chars))
-    messages.append({"role": "user", "content": user_message})
+    messages.extend(
+        _trim_history(history, max_history_chars, include_images=remaining > 0, max_images=remaining)
+    )
+    user_entry: dict[str, Any] = {"role": "user", "content": user_message}
+    if current_images:
+        user_entry["images"] = current_images
+    messages.append(user_entry)
 
     conclude_system = (f"{base_system}\n\n" if base_system else "") + (
         "Tu as atteint le nombre maximum d'étapes d'outils. "
@@ -586,16 +617,26 @@ async def _agent_events(
     max_history_chars: int,
     stream: bool,
     confirm_dangerous: bool = True,
+    user_images: list[dict[str, str]] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Core loop shared by the blocking and the streaming entry points."""
     enabled_tools = plugin_manager.get_enabled_tools() if use_agent else []
     tracker = UsageTracker(context_limit=get_context_limit(model_cfg))
     usage_var.set(tracker)  # providers report real token counts into it
     history_budget = _history_budget(max_history_chars, tracker.context_limit)
+    include_images = supports_vision(model_cfg)
 
     # Plain chat (no agent / no tool available)
     if not use_agent or not enabled_tools:
-        messages, _ = _build_messages(history, user_message, system_prompt, [], history_budget)
+        messages, _ = _build_messages(
+            history,
+            user_message,
+            system_prompt,
+            [],
+            history_budget,
+            user_images=user_images,
+            include_images=include_images,
+        )
         full = ""
         tracker.begin_call()
         started = time.monotonic()
@@ -612,7 +653,14 @@ async def _agent_events(
 
     if _use_native(model_cfg):
         messages, conclude_system = _build_messages(
-            history, user_message, system_prompt, enabled_tools, history_budget, native=True
+            history,
+            user_message,
+            system_prompt,
+            enabled_tools,
+            history_budget,
+            native=True,
+            user_images=user_images,
+            include_images=include_images,
         )
         try:
             async for event in _loop_native(model_cfg, messages, conclude_system, ctx, max_steps, temperature, tracker):
@@ -622,7 +670,15 @@ async def _agent_events(
             log.info("Appel d'outils natif indisponible (%s) : repli sur le mode texte.", exc)
             _NATIVE_UNSUPPORTED.add(_model_key(model_cfg))
 
-    messages, conclude_system = _build_messages(history, user_message, system_prompt, enabled_tools, history_budget)
+    messages, conclude_system = _build_messages(
+        history,
+        user_message,
+        system_prompt,
+        enabled_tools,
+        history_budget,
+        user_images=user_images,
+        include_images=include_images,
+    )
     async for event in _loop_text(model_cfg, messages, conclude_system, ctx, max_steps, temperature, tracker):
         yield event
 
@@ -637,12 +693,13 @@ async def run_agent_chat(
     temperature: float = 0.7,
     max_history_chars: int = DEFAULT_HISTORY_CHARS,
     confirm_dangerous: bool = True,
+    user_images: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Run either a direct chat or an agent loop with plugin tools (no streaming)."""
     async for event in _agent_events(
         model_cfg, history, user_message, system_prompt, use_agent,
         max_steps, temperature, max_history_chars, stream=False,
-        confirm_dangerous=confirm_dangerous,
+        confirm_dangerous=confirm_dangerous, user_images=user_images,
     ):
         if event["type"] == "done":
             return {"reply": event["reply"], "steps": event["steps"], "usage": event.get("usage")}
@@ -659,11 +716,12 @@ async def run_agent_stream(
     temperature: float = 0.7,
     max_history_chars: int = DEFAULT_HISTORY_CHARS,
     confirm_dangerous: bool = True,
+    user_images: list[dict[str, str]] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Stream agent steps and final response tokens as structured events."""
     async for event in _agent_events(
         model_cfg, history, user_message, system_prompt, use_agent,
         max_steps, temperature, max_history_chars, stream=True,
-        confirm_dangerous=confirm_dangerous,
+        confirm_dangerous=confirm_dangerous, user_images=user_images,
     ):
         yield event

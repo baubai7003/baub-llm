@@ -50,6 +50,7 @@ from providers import (
     list_ollama_models,
     list_openai_models,
     refresh_context_limit,
+    supports_vision,
     test_connection,
 )
 from usage import summarize_usage
@@ -203,6 +204,7 @@ class PreparedChat:
     title: str
     history: list[dict[str, Any]]
     user_text: str
+    user_images: list[dict[str, str]] | None = None
     # Regenerate / edit: replaces the conversation's messages once the new reply succeeds.
     # Nothing is written to disk before that, so a provider failure leaves the history intact.
     replace_messages: list[dict[str, Any]] | None = None
@@ -221,6 +223,20 @@ async def _prepare_chat_context(req: ChatRequest) -> PreparedChat:
 
     conversations = storage.get_conversations()
     conv = next((c for c in conversations if c["id"] == req.conversation_id), None)
+
+    if (
+        req.attachment_ids
+        and not supports_vision(model_cfg)
+        and attachments.ids_include_image(req.attachment_ids)
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Le fournisseur « {model_cfg.get('provider')} » ne prend pas en charge les images. "
+                "Utilisez Ollama ou un serveur compatible OpenAI avec un modèle multimodal "
+                "(ex. llava, qwen2.5-vl, gpt-4o), ou retirez l'image."
+            ),
+        )
 
     try:
         new_files = (
@@ -257,7 +273,11 @@ async def _prepare_chat_context(req: ChatRequest) -> PreparedChat:
         if not typed and not new_files:
             raise HTTPException(status_code=400, detail="Le message est vide.")
         if not typed:
-            typed = "Résume les fichiers joints."
+            has_image = any(a.get("kind") == "image" for a in new_files)
+            if has_image:
+                typed = "Analyse l'image jointe." if len(new_files) == 1 else "Analyse les fichiers joints."
+            else:
+                typed = "Résume les fichiers joints."
         if not conv:
             title = typed[:42] + ("..." if len(typed) > 42 else "")
             storage.create_conversation(title)
@@ -279,6 +299,7 @@ async def _prepare_chat_context(req: ChatRequest) -> PreparedChat:
         title=conv.get("title", ""),
         history=history_before,
         user_text=attachments.model_text(user_msg),
+        user_images=attachments.model_images(user_msg),
         replace_messages=replace_messages,
     )
 
@@ -355,6 +376,7 @@ def _agent_kwargs(prepared: PreparedChat, req: ChatRequest) -> dict[str, Any]:
         "temperature": float(config.get("temperature", 0.7)),
         "max_history_chars": int(config.get("max_context_chars", 24000)),
         "confirm_dangerous": bool(config.get("confirm_dangerous_tools", True)),
+        "user_images": prepared.user_images or [],
     }
 
 
@@ -618,6 +640,15 @@ async def api_upload_attachment(request: Request, name: str = "fichier") -> dict
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.get("/api/attachments/{attachment_id}/image")
+def api_attachment_image(attachment_id: str) -> FileResponse:
+    found = attachments.image_file(attachment_id)
+    if not found:
+        raise HTTPException(status_code=404, detail="Image jointe introuvable.")
+    path, mime = found
+    return FileResponse(path, media_type=mime, headers={"Cache-Control": "private, max-age=3600"})
+
+
 @app.post("/api/profiles")
 def api_add_profile(payload: ProfilePayload) -> dict[str, Any]:
     name = re.sub(r"\s+", " ", payload.name).strip()[:40]
@@ -678,6 +709,10 @@ def api_export_conversation(conv_id: str, format: Literal["md", "json"] = "md"):
         lines.append(f"## {who}")
         lines.append("")
         lines.append(str(msg.get("content", "")))
+        for att in msg.get("attachments") or []:
+            label = "Image jointe" if att.get("kind") == "image" else "Pièce jointe"
+            lines.append("")
+            lines.append(f"> {label} : {att.get('name', 'fichier')}")
         for step in msg.get("steps") or []:
             lines.append("")
             lines.append(f"> Outil `{step.get('tool')}` : {step.get('result')}")

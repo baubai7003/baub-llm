@@ -109,7 +109,7 @@ def _list_local_gguf_files() -> list[str]:
 
 async def chat_with_model(
     model_cfg: dict[str, Any],
-    messages: list[dict[str, str]],
+    messages: list[dict[str, Any]],
     temperature: float = 0.7,
 ) -> str:
     """Send a chat completion request to the configured model provider."""
@@ -129,7 +129,7 @@ async def chat_with_model(
 
 async def stream_chat_with_model(
     model_cfg: dict[str, Any],
-    messages: list[dict[str, str]],
+    messages: list[dict[str, Any]],
     temperature: float = 0.7,
 ) -> AsyncIterator[str]:
     """Stream chat completion text chunks from the configured provider."""
@@ -162,7 +162,7 @@ async def stream_chat_with_model(
 
 async def _ollama_chat(
     model_cfg: dict[str, Any],
-    messages: list[dict[str, str]],
+    messages: list[dict[str, Any]],
     temperature: float,
 ) -> str:
     base_url = (model_cfg.get("base_url") or "http://localhost:11434").strip().rstrip("/")
@@ -172,7 +172,7 @@ async def _ollama_chat(
 
     payload = {
         "model": model_name,
-        "messages": messages,
+        "messages": _to_ollama_messages(messages),
         "stream": False,
         "options": {"temperature": temperature},
     }
@@ -200,7 +200,7 @@ async def _ollama_chat(
 
 async def _ollama_stream(
     model_cfg: dict[str, Any],
-    messages: list[dict[str, str]],
+    messages: list[dict[str, Any]],
     temperature: float,
 ) -> AsyncIterator[str]:
     base_url = (model_cfg.get("base_url") or "http://localhost:11434").strip().rstrip("/")
@@ -210,7 +210,7 @@ async def _ollama_stream(
 
     payload = {
         "model": model_name,
-        "messages": messages,
+        "messages": _to_ollama_messages(messages),
         "stream": True,
         "options": {"temperature": temperature},
     }
@@ -260,7 +260,7 @@ def _record_ollama_usage(data: dict[str, Any]) -> None:
 
 async def _openai_chat(
     model_cfg: dict[str, Any],
-    messages: list[dict[str, str]],
+    messages: list[dict[str, Any]],
     temperature: float,
 ) -> str:
     base_url = _normalize_openai_base(model_cfg.get("base_url", ""))
@@ -276,7 +276,7 @@ async def _openai_chat(
 
     payload = {
         "model": model_name,
-        "messages": messages,
+        "messages": _to_openai_messages(messages),
         "temperature": temperature,
     }
 
@@ -303,7 +303,7 @@ async def _openai_chat(
 
 async def _openai_stream(
     model_cfg: dict[str, Any],
-    messages: list[dict[str, str]],
+    messages: list[dict[str, Any]],
     temperature: float,
 ) -> AsyncIterator[str]:
     try:
@@ -318,7 +318,7 @@ async def _openai_stream(
 
 async def _openai_stream_once(
     model_cfg: dict[str, Any],
-    messages: list[dict[str, str]],
+    messages: list[dict[str, Any]],
     temperature: float,
     include_usage: bool,
 ) -> AsyncIterator[str]:
@@ -335,7 +335,7 @@ async def _openai_stream_once(
 
     payload = {
         "model": model_name,
-        "messages": messages,
+        "messages": _to_openai_messages(messages),
         "temperature": temperature,
         "stream": True,
     }
@@ -631,6 +631,14 @@ def supports_native_tools(model_cfg: dict[str, Any]) -> bool:
     return model_cfg.get("provider") in ("ollama", "openai_compatible")
 
 
+VISION_PROVIDERS = frozenset({"ollama", "openai_compatible", "mock"})
+
+
+def supports_vision(model_cfg: dict[str, Any]) -> bool:
+    """Providers able to receive image attachments (multimodal models)."""
+    return model_cfg.get("provider") in VISION_PROVIDERS
+
+
 def _parse_tool_arguments(raw: Any) -> dict[str, Any] | None:
     """Arguments of a tool call as a dict, or None when they are not valid JSON."""
     if isinstance(raw, dict):
@@ -663,8 +671,31 @@ def _to_ollama_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         elif m.get("role") == "tool":
             out.append({"role": "tool", "tool_name": m.get("name", ""), "content": str(m.get("content", ""))})
         else:
-            out.append({"role": m["role"], "content": m.get("content", "")})
+            entry: dict[str, Any] = {"role": m["role"], "content": m.get("content", "")}
+            images = m.get("images")
+            if m.get("role") == "user" and isinstance(images, list):
+                data = [str(img["data"]) for img in images if isinstance(img, dict) and img.get("data")]
+                if data:
+                    entry["images"] = data
+            out.append(entry)
     return out
+
+
+def _openai_content(m: dict[str, Any]) -> Any:
+    """OpenAI message content: text only, or text + image_url parts for multimodal messages."""
+    content = m.get("content", "")
+    images = m.get("images")
+    if m.get("role") != "user" or not isinstance(images, list) or not images:
+        return content
+    parts: list[dict[str, Any]] = []
+    if content:
+        parts.append({"type": "text", "text": content})
+    for img in images:
+        if not isinstance(img, dict) or not img.get("data"):
+            continue
+        mime = str(img.get("mime") or "image/png")
+        parts.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{img['data']}"}})
+    return parts or content
 
 
 def _to_openai_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -691,7 +722,7 @@ def _to_openai_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         elif m.get("role") == "tool":
             out.append({"role": "tool", "tool_call_id": m["tool_call_id"], "content": str(m.get("content", ""))})
         else:
-            out.append({"role": m["role"], "content": m.get("content", "")})
+            out.append({"role": m["role"], "content": _openai_content(m)})
     return out
 
 
@@ -1054,12 +1085,14 @@ async def test_connection(model_cfg: dict[str, Any]) -> dict[str, Any]:
     return {"ok": False, "message": f"Fournisseur non supporté : {provider}", "available_models": []}
 
 
-def _mock_chat(messages: list[dict[str, str]]) -> str:
+def _mock_chat(messages: list[dict[str, Any]]) -> str:
     """Offline demo assistant so the UI, agent loop, and plugins work out-of-the-box."""
-    system_text = "\n".join(m.get("content", "") for m in messages if m.get("role") == "system")
+    system_text = "\n".join(str(m.get("content", "")) for m in messages if m.get("role") == "system")
     is_agent = "<tool_call>" in system_text
-    last_msg = messages[-1].get("content", "") if messages else ""
+    last_msg = str(messages[-1].get("content", "")) if messages else ""
     last_lower = last_msg.lower()
+    last_images = messages[-1].get("images") if messages else None
+    image_count = len(last_images) if isinstance(last_images, list) else 0
 
     if is_agent and last_msg.startswith("Résultat de l'outil"):
         return f"[Mode Démo] Tâche terminée.\n\n{last_msg}"
@@ -1090,8 +1123,9 @@ def _mock_chat(messages: list[dict[str, str]]) -> str:
         if "fichier" in last_lower or "workspace" in last_lower or "dossier" in last_lower:
             return '<tool_call>{"name": "list_files", "arguments": {}}</tool_call>'
 
+    image_note = f"[Mode Démo] {image_count} image(s) reçue(s) en pièce jointe.\n\n" if image_count else ""
     return (
-        f"[Mode Démo hors-ligne] Vous avez dit : « {last_msg} ».\n\n"
+        f"{image_note}[Mode Démo hors-ligne] Vous avez dit : « {last_msg} ».\n\n"
         "Pour utiliser une vraie IA :\n"
         "- Local : lancez Ollama (`ollama serve`) et sélectionnez un modèle Ollama dans **Modèles & Serveurs**.\n"
         "- Serveur : ajoutez votre URL API et clé dans **Modèles & Serveurs**."

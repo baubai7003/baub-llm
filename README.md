@@ -15,7 +15,7 @@ Une application simple et modulaire pour utiliser des modèles d'IA **locaux** (
 - `documents/` — Vos documents pour le plugin de recherche (PDF, Word, texte)
 - `usage.py` — Comptage des tokens et agrégation des statistiques d'usage
 - `secret_store.py` — Chiffrement Windows (DPAPI) des clés API enregistrées
-- `doc_reader.py` / `attachments.py` — Lecture des documents et pièces jointes
+- `doc_reader.py` / `attachments.py` — Lecture des documents et pièces jointes (texte et images)
 - `memory_store.py` — Mémoire à long terme (`data/memory.json`)
 - `backup.py` — Export / restauration des données utilisateur (archive `.zip` dans `data/sauvegardes/`)
 - `static/` — Interface web basique (HTML / CSS / JS sans build)
@@ -24,7 +24,7 @@ Une application simple et modulaire pour utiliser des modèles d'IA **locaux** (
 - `workspace_agent/` — Dossier sécurisé dans lequel l'agent peut lire/écrire des fichiers
 - `models_locaux/` — Modèles GGUF téléchargés
 - `tests/` — Tests automatiques (`python -m pytest`)
-- `data/` — Configuration, conversations (les textes des pièces jointes sont stockés à part dans `data/attachments/`), statistiques d'usage (`data/usage_stats.json`) et journal `baub.log`
+- `data/` — Configuration, conversations (les textes et images des pièces jointes sont stockés à part dans `data/attachments/`), statistiques d'usage (`data/usage_stats.json`) et journal `baub.log`
 
 ## Télécharger et installer (Windows)
 
@@ -147,6 +147,7 @@ En cas d'échec de chargement d'un modèle GGUF, le message d'erreur affiché da
 
 - **Alerte de mise à jour** : au démarrage, l'application interroge la dernière release GitHub et affiche un bandeau « Version X disponible » avec le lien vers l'installateur (masquable pour cette version ; case « Vérifier au démarrage si une nouvelle version est disponible » dans **Tâches & Réglages**, activée par défaut).
 - **Étapes de l'agent en direct** : en mode agent, chaque appel d'outil apparaît dans le chat dès qu'il démarre (outil, arguments, puis statut : en cours, en attente de confirmation, terminé, erreur ou refusé) avec son résultat ; la carte « Actions de l'agent » reste repliable (ouverte pendant la génération et en cas d'erreur) et indique le nombre d'étapes en échec.
+- **Vision : images dans le chat** : joignez des images PNG, JPG ou WEBP (bouton 📎 ou glisser-déposer) à vos messages. Elles sont envoyées aux modèles multimodaux via Ollama (`llava`, `qwen2.5-vl`...) et les serveurs compatibles OpenAI (`gpt-4o`...), affichées en vignettes dans la zone de saisie et en aperçu dans la discussion (clic pour ouvrir en grand), stockées dans `data/attachments/` avec les autres pièces jointes (jamais en base64 dans `conversations.json`, incluses dans la sauvegarde/restauration). Les 6 images les plus récentes de la discussion (message courant prioritaire) sont transmises au modèle ; avec un modèle GGUF local direct, l'envoi d'une image est refusé avec un message explicite ; en Mode Démo, la réponse indique les images reçues. « Modifier » et « Régénérer » conservent l'image du message.
 
 ## Nouveautés de la version 1.6
 
@@ -166,7 +167,7 @@ En cas d'échec de chargement d'un modèle GGUF, le message d'erreur affiché da
 
 ## Nouveautés de la version 1.5
 
-- **Pièces jointes** : bouton 📎 (ou glisser-déposer) pour joindre PDF, Word et fichiers texte à un message. Le texte est transmis au modèle (tronqué si la fenêtre de contexte est petite) et reste disponible pour la suite de la discussion. Les images ne sont pas prises en charge.
+- **Pièces jointes** : bouton 📎 (ou glisser-déposer) pour joindre PDF, Word et fichiers texte à un message. Le texte est transmis au modèle (tronqué si la fenêtre de contexte est petite) et reste disponible pour la suite de la discussion. Les images ne sont pas prises en charge (voir version 1.6.1 pour la vision).
 - **Régénérer** la dernière réponse et **modifier** un message déjà envoyé (la suite est alors refaite).
 - **Recherche** dans toutes les discussions (titre et contenu), au-dessus de la liste.
 - **Profils de comportement** (Traducteur, Développeur, Professeur, Rédacteur, Réponses courtes) et profils personnalisés, choisis en haut du chat.

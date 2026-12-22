@@ -662,16 +662,43 @@ function createUserMessageElement(m, idx) {
   text.textContent = m.content || (m.attachments?.length ? "(fichiers joints)" : "");
   div.appendChild(text);
 
-  if (m.attachments && m.attachments.length > 0) {
-    const files = document.createElement("div");
-    files.className = "msg-files";
-    m.attachments.forEach((a) => {
+  const atts = m.attachments || [];
+  const images = atts.filter((a) => a.kind === "image");
+  const files = atts.filter((a) => a.kind !== "image");
+
+  if (images.length > 0) {
+    const gallery = document.createElement("div");
+    gallery.className = "msg-images";
+    images.forEach((a) => {
+      const src = a.url || a.previewUrl;
+      if (!src) return;
+      const link = document.createElement("a");
+      link.className = "msg-image-link";
+      link.href = src;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.title = a.name || "Image jointe";
+      const img = document.createElement("img");
+      img.className = "msg-image";
+      img.src = src;
+      img.alt = a.name || "Image jointe";
+      img.loading = "lazy";
+      link.appendChild(img);
+      gallery.appendChild(link);
+    });
+    if (gallery.childElementCount > 0) div.appendChild(gallery);
+  }
+
+  if (files.length > 0) {
+    const fileBox = document.createElement("div");
+    fileBox.className = "msg-files";
+    files.forEach((a) => {
       const chip = document.createElement("span");
       chip.className = "msg-file";
       chip.textContent = `📎 ${a.name}${a.truncated ? " (tronqué)" : ""}`;
-      files.appendChild(chip);
+      fileBox.appendChild(chip);
     });
-    div.appendChild(files);
+    div.appendChild(fileBox);
   }
 
   if (!state.busy) {
@@ -1658,18 +1685,40 @@ document.getElementById("profile-form").addEventListener("submit", async (e) => 
 });
 
 /* --- Pièces jointes --- */
+function formatFileSize(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} o`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} Ko`;
+  return `${(n / (1024 * 1024)).toFixed(1).replace(".", ",")} Mo`;
+}
+
 function renderAttachChips() {
   const box = document.getElementById("attach-chips");
   box.innerHTML = "";
   state.pendingAttachments.forEach((a, i) => {
     const chip = document.createElement("span");
     chip.className = "attach-chip";
-    chip.textContent = `📎 ${a.name} · ${formatNumber(a.chars)} car.`;
+    const label = document.createElement("span");
+    label.className = "attach-chip-label";
+    if (a.kind === "image") {
+      if (a.previewUrl) {
+        const img = document.createElement("img");
+        img.className = "attach-thumb";
+        img.src = a.previewUrl;
+        img.alt = a.name || "Image";
+        label.appendChild(img);
+      }
+      label.appendChild(document.createTextNode(`🖼️ ${a.name} · ${formatFileSize(a.bytes)}`));
+    } else {
+      label.textContent = `📎 ${a.name} · ${formatNumber(a.chars)} car.`;
+    }
+    chip.appendChild(label);
     const rm = document.createElement("button");
     rm.type = "button";
     rm.title = "Retirer";
     rm.textContent = "✕";
     rm.onclick = () => {
+      if (a.previewUrl) URL.revokeObjectURL(a.previewUrl);
       state.pendingAttachments.splice(i, 1);
       renderAttachChips();
     };
@@ -1689,6 +1738,7 @@ async function uploadFiles(files) {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || `Erreur d'envoi (${res.status})`);
+      if (data.kind === "image") data.previewUrl = URL.createObjectURL(file);
       state.pendingAttachments.push(data);
       renderAttachChips();
     } catch (err) {
@@ -1907,7 +1957,18 @@ async function sendMessage(overrideText = null, overrideAgent = null, opts = {})
       conv.messages.push({
         role: "user",
         content: text,
-        attachments: [...kept, ...pending.map((a) => ({ name: a.name, chars: a.chars }))],
+        attachments: [
+          ...kept,
+          ...pending.map((a) => ({
+            id: a.id,
+            name: a.name,
+            kind: a.kind,
+            mime: a.mime,
+            bytes: a.bytes,
+            chars: a.chars,
+            previewUrl: a.previewUrl,
+          })),
+        ],
       });
     }
     renderMessages();
@@ -2152,6 +2213,10 @@ document.getElementById("export-chat-btn").addEventListener("click", () => {
   (conv.messages || []).forEach((m) => {
     const who = m.role === "user" ? "Utilisateur" : m.model_name || "Assistant";
     lines.push(`## ${who}\n\n${m.content || ""}\n`);
+    (m.attachments || []).forEach((a) => {
+      const label = a.kind === "image" ? "Image jointe" : "Pièce jointe";
+      lines.push(`> ${label} : ${a.name || "fichier"}\n`);
+    });
     if (m.steps && m.steps.length > 0) {
       lines.push("<details><summary>Actions de l'agent</summary>\n");
       m.steps.forEach((s) => {
