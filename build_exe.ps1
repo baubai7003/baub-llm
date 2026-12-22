@@ -1,4 +1,4 @@
-# Build BaubLLM.exe using PyInstaller
+﻿# Build BaubLLM.exe using PyInstaller
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
@@ -78,6 +78,7 @@ if ($LASTEXITCODE -eq 0) {
   --hidden-import "app" `
   --hidden-import "usage" `
   --hidden-import "memory_store" `
+  --hidden-import "context_summary" `
   --hidden-import "backup" `
   --hidden-import "journal" `
   --hidden-import "model_compat" `

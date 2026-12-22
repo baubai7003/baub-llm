@@ -92,6 +92,25 @@
           <div class="topbar-group">
             <label for="model-select">Modèle :</label>
             <select id="model-select"></select>
+            <div class="context-meter-wrap">
+              <button
+                id="context-meter"
+                class="context-meter hidden"
+                type="button"
+                title="Occupation estimée du contexte de la discussion"
+                aria-label="Occupation estimée du contexte de la discussion"
+                aria-haspopup="true"
+                aria-expanded="false"
+                aria-controls="context-popover"
+              >
+                <span class="context-meter-label">Contexte</span>
+                <span class="context-meter-track" aria-hidden="true">
+                  <span id="context-meter-fill" class="context-meter-fill"></span>
+                </span>
+                <span id="context-meter-value" class="context-meter-value">0 %</span>
+              </button>
+              <div id="context-popover" class="context-popover hidden" role="dialog" aria-label="Détails du contexte"></div>
+            </div>
           </div>
           <div class="topbar-group topbar-actions">
             <button
@@ -500,6 +519,10 @@
               <label class="checkbox-inline">
                 <input type="checkbox" id="s-memory-enabled" checked />
                 <span>Mémoire entre discussions (l'assistant retrouve les informations enregistrées)</span>
+              </label>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="s-auto-summary" checked />
+                <span>Résumé automatique du contexte (compacter les anciens messages des discussions longues pour garder le fil, même avec un petit modèle local)</span>
               </label>
               <label class="checkbox-inline">
                 <input type="checkbox" id="s-check-updates" checked />

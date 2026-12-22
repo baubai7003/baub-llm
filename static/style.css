@@ -216,16 +216,19 @@
 :root[data-variant="deep"] .sidebar,
 :root[data-variant="deep"] .topbar,
 :root[data-variant="deep"] .topbar-menu,
+:root[data-variant="deep"] .context-popover,
 :root[data-variant="deep"] .attach-chips,
 :root[data-variant="deep"] .chat-form,
-:root[data-variant="deep"] .agent-steps {
+:root[data-variant="deep"] .agent-steps,
+:root[data-variant="deep"] .context-summary {
   backdrop-filter: blur(16px) saturate(1.15);
   -webkit-backdrop-filter: blur(16px) saturate(1.15);
 }
 
 :root[data-variant="deep"] .card,
 :root[data-variant="deep"] .welcome-card,
-:root[data-variant="deep"] .agent-steps {
+:root[data-variant="deep"] .agent-steps,
+:root[data-variant="deep"] .context-summary {
   box-shadow: var(--shadow-card);
 }
 
@@ -1025,6 +1028,197 @@ textarea:focus-visible {
   color: var(--status-err-text);
 }
 
+/* --- Jauge de contexte --- */
+.context-meter-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.context-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color var(--ease), background-color var(--ease), color var(--ease);
+}
+
+.context-meter:hover {
+  border-color: var(--border-strong);
+}
+
+.context-meter[aria-expanded="true"] {
+  border-color: var(--primary-border);
+  background: var(--primary-soft);
+  color: var(--text);
+}
+
+.context-meter:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.context-meter-label {
+  font-weight: 500;
+}
+
+.context-meter-track {
+  position: relative;
+  width: 52px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-alt);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.context-meter-fill {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 220ms ease, background-color var(--ease);
+}
+
+.context-meter-value {
+  min-width: 34px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.context-meter.warn .context-meter-fill {
+  background: var(--warn);
+}
+
+.context-meter.warn .context-meter-value {
+  color: var(--warn);
+}
+
+.context-meter.danger .context-meter-fill {
+  background: var(--danger);
+}
+
+.context-meter.danger .context-meter-value {
+  color: var(--danger);
+}
+
+.context-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 60;
+  width: 320px;
+  max-width: calc(100vw - 24px);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-overlay);
+  font-size: 12.5px;
+  line-height: 1.45;
+  transform-origin: top left;
+  animation: menu-enter 140ms ease both;
+}
+
+:root[data-variant="deep"]:not([data-contrast="high"]) .context-popover {
+  background: rgba(255, 255, 255, 0.96);
+}
+
+:root[data-theme="dark"][data-variant="deep"]:not([data-contrast="high"]) .context-popover {
+  background: rgba(18, 26, 29, 0.96);
+}
+
+.context-popover-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.context-popover-head strong {
+  font-size: 12.5px;
+}
+
+.context-popover-percent {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.context-popover.warn .context-popover-percent {
+  color: var(--warn);
+}
+
+.context-popover.danger .context-popover-percent {
+  color: var(--danger);
+}
+
+.context-popover-alert {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--warn-border);
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.context-popover-alert strong {
+  font-size: 12px;
+}
+
+.context-popover-alert span {
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.context-popover-alert.danger {
+  border-color: var(--status-err-border);
+  background: var(--status-err-bg);
+  color: var(--status-err-text);
+}
+
+.context-popover-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.context-popover-label {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.context-popover-value {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.context-popover-note {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
 .topbar-menu-wrap {
   position: relative;
   display: flex;
@@ -1535,6 +1729,47 @@ textarea:focus-visible {
   background: transparent;
   padding: 0;
   color: inherit;
+}
+
+/* --- Contexte compacté --- */
+.context-summary {
+  align-self: flex-start;
+  width: 100%;
+  max-width: 800px;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  font-size: 12.5px;
+}
+
+.context-summary summary {
+  cursor: pointer;
+  color: var(--text);
+  line-height: 1.45;
+}
+
+.context-summary summary:hover {
+  color: var(--accent);
+}
+
+.context-summary-title {
+  font-weight: 600;
+}
+
+.context-summary-meta {
+  margin-left: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.context-summary-body {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+  line-height: 1.55;
 }
 
 /* --- Agent steps --- */
@@ -2680,6 +2915,21 @@ hr {
     width: 100%;
     max-width: none;
     flex: 1 1 auto;
+  }
+  .context-meter {
+    padding: 0 8px;
+    gap: 5px;
+  }
+  .context-meter-label {
+    display: none;
+  }
+  .context-meter-track {
+    width: 40px;
+  }
+  .context-popover {
+    left: auto;
+    right: 0;
+    transform-origin: top right;
   }
   .topbar-actions {
     gap: 6px;

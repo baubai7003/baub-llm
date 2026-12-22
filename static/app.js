@@ -895,6 +895,221 @@ function updateTokenBadge() {
   badge.classList.remove("hidden");
 }
 
+/* --- Jauge de contexte --- */
+const CONTEXT_TRIGGER_RATIO = 0.72;
+let contextPopoverOpen = false;
+
+function contextMessageChars(message) {
+  let chars = String(message?.content || "").length;
+  for (const att of message?.attachments || []) {
+    if (!att || att.kind === "image") continue;
+    if (typeof att.chars === "number") chars += att.chars;
+  }
+  return chars;
+}
+
+function activeContextModel() {
+  const select = document.getElementById("model-select");
+  const modelId = select?.value || state.config?.active_model_id;
+  return (state.models || []).find((m) => m.id === modelId) || null;
+}
+
+function contextLimitForModel(model) {
+  if (!model) return null;
+  if (model.provider === "local_gguf") {
+    const value = Number((state.config || {}).gguf_context_size) || 4096;
+    return value > 0 ? value : null;
+  }
+  const limit = Number(model.context_limit);
+  return Number.isFinite(limit) && limit > 0 ? limit : null;
+}
+
+function computeContextUsage(conv) {
+  const config = state.config || {};
+  const messages = (conv && conv.messages) || [];
+  const maxChars = Math.max(2000, Number(config.max_context_chars) || 24000);
+  const limit = contextLimitForModel(activeContextModel());
+  const budget = limit ? Math.max(1500, Math.min(maxChars, Math.floor(limit * 0.45 * 3.3))) : maxChars;
+  const autoSummary = config.auto_summary_enabled !== false;
+  const summary = conv && conv.context_summary && autoSummary ? conv.context_summary : null;
+  let covered = summary ? Math.floor(Number(summary.covered) || 0) : 0;
+  const summaryText = summary ? String(summary.text || "").trim() : "";
+  if (covered <= 0 || covered > messages.length || !summaryText) covered = 0;
+  const recent = covered ? messages.slice(covered) : messages;
+  const recentChars = recent.reduce((sum, m) => sum + contextMessageChars(m), 0);
+  const summaryChars = covered ? summaryText.length : 0;
+  const usedChars = recentChars + summaryChars;
+  const ratio = budget > 0 ? usedChars / budget : 0;
+  return {
+    totalMessages: messages.length,
+    recentMessages: recent.length,
+    coveredMessages: covered,
+    recentChars,
+    summaryChars,
+    usedChars,
+    budgetChars: budget,
+    limitTokens: limit,
+    autoSummary,
+    hasSummary: covered > 0,
+    ratio,
+    usedTokens: Math.round(usedChars / 3.3),
+    budgetTokens: Math.round(budget / 3.3),
+  };
+}
+
+function setContextPopoverOpen(open) {
+  contextPopoverOpen = open;
+  const meter = document.getElementById("context-meter");
+  const popover = document.getElementById("context-popover");
+  if (!meter || !popover) return;
+  popover.classList.toggle("hidden", !open);
+  meter.setAttribute("aria-expanded", open ? "true" : "false");
+}
+
+function contextPopoverRow(label, value) {
+  const row = document.createElement("div");
+  row.className = "context-popover-row";
+  const labelEl = document.createElement("span");
+  labelEl.className = "context-popover-label";
+  labelEl.textContent = label;
+  const valueEl = document.createElement("span");
+  valueEl.className = "context-popover-value";
+  valueEl.textContent = value;
+  row.append(labelEl, valueEl);
+  return row;
+}
+
+function buildContextPopover(usage, alert, displayPercent) {
+  const popover = document.getElementById("context-popover");
+  if (!popover) return;
+  popover.innerHTML = "";
+  popover.classList.remove("warn", "danger");
+  if (alert.level !== "normal") popover.classList.add(alert.level);
+
+  const head = document.createElement("div");
+  head.className = "context-popover-head";
+  const title = document.createElement("strong");
+  title.textContent = "Contexte de la discussion";
+  const percent = document.createElement("span");
+  percent.className = "context-popover-percent";
+  percent.textContent = displayPercent;
+  head.append(title, percent);
+  popover.appendChild(head);
+
+  if (alert.title) {
+    const box = document.createElement("div");
+    box.className = `context-popover-alert ${alert.level}`;
+    const heading = document.createElement("strong");
+    heading.textContent = alert.title;
+    const text = document.createElement("span");
+    text.textContent = alert.text;
+    box.append(heading, text);
+    popover.appendChild(box);
+  }
+
+  popover.appendChild(
+    contextPopoverRow(
+      "Utilisé",
+      `${formatNumber(usage.usedChars)} / ${formatNumber(usage.budgetChars)} car. (≈ ${formatNumber(
+        usage.usedTokens
+      )} / ${formatNumber(usage.budgetTokens)} tokens)`
+    )
+  );
+  if (usage.hasSummary) {
+    popover.appendChild(
+      contextPopoverRow(
+        "Résumé compacté",
+        `${usage.coveredMessages} message${usage.coveredMessages > 1 ? "s" : ""} · ${formatNumber(
+          usage.summaryChars
+        )} car.`
+      )
+    );
+    popover.appendChild(
+      contextPopoverRow(
+        "Messages récents",
+        `${usage.recentMessages} message${usage.recentMessages > 1 ? "s" : ""} · ${formatNumber(
+          usage.recentChars
+        )} car.`
+      )
+    );
+  } else {
+    popover.appendChild(
+      contextPopoverRow(
+        "Messages",
+        `${usage.recentMessages} message${usage.recentMessages > 1 ? "s" : ""} · ${formatNumber(
+          usage.recentChars
+        )} car.`
+      )
+    );
+  }
+  popover.appendChild(
+    contextPopoverRow(
+      "Fenêtre du modèle",
+      usage.limitTokens ? `${formatNumber(usage.limitTokens)} tokens` : "inconnue (budget « Contexte max »)"
+    )
+  );
+  popover.appendChild(
+    contextPopoverRow(
+      "Résumé automatique",
+      usage.autoSummary ? `activé (seuil ${Math.round(CONTEXT_TRIGGER_RATIO * 100)} %)` : "désactivé"
+    )
+  );
+  const note = document.createElement("div");
+  note.className = "context-popover-note";
+  note.textContent = "Estimation ≈ 3,3 caractères par token, hors invite système et outils.";
+  popover.appendChild(note);
+}
+
+function renderContextMeter() {
+  const meter = document.getElementById("context-meter");
+  const fill = document.getElementById("context-meter-fill");
+  const value = document.getElementById("context-meter-value");
+  if (!meter || !fill || !value) return;
+  const conv = getActiveConversation();
+  const usage = computeContextUsage(conv);
+  const visible = !!conv && usage.totalMessages > 0;
+  meter.classList.toggle("hidden", !visible);
+  if (!visible) {
+    setContextPopoverOpen(false);
+    return;
+  }
+  const ratio = Math.max(0, usage.ratio);
+  const percent = Math.floor(ratio * 100);
+  const displayPercent = percent > 999 ? "999+ %" : `${percent} %`;
+  let level = "normal";
+  let alertTitle = "";
+  let alertText = "";
+  if (ratio >= 1) {
+    level = "danger";
+    alertTitle = usage.autoSummary ? "Budget de contexte atteint" : "Budget de contexte dépassé";
+    alertText = usage.autoSummary
+      ? "Le prochain échange déclenchera le compactage automatique des anciens messages."
+      : "Le résumé automatique est désactivé : activez-le dans Tâches & Réglages ou raccourcissez la discussion.";
+  } else if (ratio >= CONTEXT_TRIGGER_RATIO) {
+    level = "warn";
+    alertTitle = usage.autoSummary ? "Compactage automatique proche" : "Contexte bien rempli";
+    alertText = usage.autoSummary
+      ? "Les anciens messages seront bientôt résumés automatiquement."
+      : "Activez le résumé automatique dans Tâches & Réglages pour libérer le contexte.";
+  }
+  meter.classList.remove("warn", "danger");
+  if (level !== "normal") meter.classList.add(level);
+  fill.style.width = `${Math.max(0, Math.min(100, ratio * 100))}%`;
+  value.textContent = displayPercent;
+  const details =
+    `${formatNumber(usage.usedChars)} / ${formatNumber(usage.budgetChars)} caractères` +
+    (usage.limitTokens ? ` · fenêtre ${formatNumber(usage.limitTokens)} tokens` : "");
+  meter.title = alertTitle
+    ? `${alertTitle} — ${details}`
+    : `Occupation estimée du contexte : ${details}`;
+  meter.setAttribute(
+    "aria-label",
+    `Occupation estimée du contexte : ${displayPercent}, ${details}${alertTitle ? `. ${alertTitle}.` : ""}`
+  );
+  meter.setAttribute("aria-expanded", contextPopoverOpen ? "true" : "false");
+  buildContextPopover(usage, { level, title: alertTitle, text: alertText }, displayPercent);
+}
+
 function showConfirmCard(container, evt, scrollBox, onDecision) {
   const card = document.createElement("div");
   card.className = "confirm-box";
@@ -1247,15 +1462,52 @@ function buildWelcomeElement() {
   return wrap;
 }
 
+function buildContextSummaryElement(summary) {
+  const details = document.createElement("details");
+  details.className = "context-summary";
+
+  const summaryEl = document.createElement("summary");
+  const title = document.createElement("span");
+  title.className = "context-summary-title";
+  title.textContent = "Contexte compacté";
+  summaryEl.appendChild(title);
+
+  const covered = Number(summary.covered) || 0;
+  const metaParts = [];
+  if (covered > 0) {
+    metaParts.push(`${covered} message${covered > 1 ? "s" : ""} résumé${covered > 1 ? "s" : ""}`);
+  }
+  if (summary.model_name) metaParts.push(summary.model_name);
+  if (metaParts.length) {
+    const meta = document.createElement("span");
+    meta.className = "context-summary-meta";
+    meta.textContent = metaParts.join(" · ");
+    summaryEl.appendChild(meta);
+  }
+
+  const body = document.createElement("div");
+  body.className = "context-summary-body msg-content";
+  body.innerHTML = renderMarkdown(summary.text || "");
+  attachCodeCopyHandlers(body);
+
+  details.append(summaryEl, body);
+  return details;
+}
+
 function renderMessages() {
   const box = document.getElementById("messages");
   box.innerHTML = "";
   const conv = getActiveConversation();
   updateTokenBadge();
+  renderContextMeter();
 
   if (!conv || !conv.messages || conv.messages.length === 0) {
     box.appendChild(buildWelcomeElement());
     return;
+  }
+
+  if ((state.config || {}).auto_summary_enabled !== false && conv.context_summary?.text) {
+    box.appendChild(buildContextSummaryElement(conv.context_summary));
   }
 
   const lastIdx = conv.messages.length - 1;
@@ -1319,6 +1571,7 @@ function renderModelsView() {
         state.config = res.config;
         renderModelSelect();
         renderModelsView();
+        renderContextMeter();
       } catch (err) {
         showToast(err.message, true);
       }
@@ -2310,6 +2563,7 @@ function renderSettingsView() {
   document.getElementById("s-max-steps").value = state.config.max_agent_steps || 6;
   document.getElementById("s-confirm-tools").checked = state.config.confirm_dangerous_tools !== false;
   document.getElementById("s-memory-enabled").checked = state.config.memory_enabled !== false;
+  document.getElementById("s-auto-summary").checked = state.config.auto_summary_enabled !== false;
   document.getElementById("s-check-updates").checked = state.config.check_updates !== false;
   document.getElementById("s-gguf-ctx").value = state.config.gguf_context_size || 4096;
   syncAppearanceControls();
@@ -2964,6 +3218,7 @@ document.getElementById("model-select").addEventListener("change", async (e) => 
     state.config = res.config;
     renderModelSelect();
     renderModelsView();
+    renderContextMeter();
   } catch (err) {
     showToast(err.message, true);
   }
@@ -2987,7 +3242,26 @@ function closeTopbarMenu() {
 
 topbarMenuBtn.addEventListener("click", (e) => {
   e.stopPropagation();
+  if (contextPopoverOpen) setContextPopoverOpen(false);
   setTopbarMenu(!topbarMenuOpen);
+});
+
+document.getElementById("context-meter")?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  closeTopbarMenu();
+  setContextPopoverOpen(!contextPopoverOpen);
+});
+
+document.addEventListener("click", (e) => {
+  if (!contextPopoverOpen) return;
+  if (!e.target.closest(".context-meter-wrap")) setContextPopoverOpen(false);
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && contextPopoverOpen) {
+    setContextPopoverOpen(false);
+    document.getElementById("context-meter")?.focus();
+  }
 });
 
 document.addEventListener("click", (e) => {
@@ -3339,6 +3613,7 @@ document.getElementById("settings-form").addEventListener("submit", async (e) =>
         max_agent_steps: Number(document.getElementById("s-max-steps").value) || 6,
         confirm_dangerous_tools: document.getElementById("s-confirm-tools").checked,
         memory_enabled: document.getElementById("s-memory-enabled").checked,
+        auto_summary_enabled: document.getElementById("s-auto-summary").checked,
         check_updates: document.getElementById("s-check-updates").checked,
         gguf_context_size: Number(document.getElementById("s-gguf-ctx").value) || 4096,
       }),
@@ -3346,6 +3621,7 @@ document.getElementById("settings-form").addEventListener("submit", async (e) =>
     state.config = res.config;
     if (res.plugins) state.plugins = res.plugins;
     renderPluginsView();
+    renderMessages();
     showStatus(msgBox, "Réglages sauvegardés.");
   } catch (err) {
     showStatus(msgBox, err.message, true);

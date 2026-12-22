@@ -224,6 +224,7 @@ def _build_messages(
     native: bool = False,
     user_images: list[dict[str, str]] | None = None,
     include_images: bool = True,
+    history_summary: str = "",
 ) -> tuple[list[dict[str, Any]], str]:
     """Return the initial messages and the system prompt used for the final synthesis."""
     base_system = system_prompt.strip()
@@ -231,6 +232,9 @@ def _build_messages(
     if enabled_tools:
         tools_prompt = _native_tools_prompt() if native else _format_tools_prompt(enabled_tools)
         full_system = f"{base_system}\n\n{tools_prompt}" if base_system else tools_prompt
+
+    summary = history_summary.strip()
+    summary_block = f"Résumé compacté des échanges précédents de cette discussion :\n{summary}" if summary else ""
 
     remaining = MAX_IMAGES_IN_CONTEXT if include_images else 0
     current_images = [
@@ -243,6 +247,8 @@ def _build_messages(
     messages: list[dict[str, Any]] = []
     if full_system:
         messages.append({"role": "system", "content": full_system})
+    if summary_block:
+        messages.append({"role": "system", "content": summary_block})
     messages.extend(
         _trim_history(history, max_history_chars, include_images=remaining > 0, max_images=remaining)
     )
@@ -251,10 +257,14 @@ def _build_messages(
         user_entry["images"] = current_images
     messages.append(user_entry)
 
-    conclude_system = (f"{base_system}\n\n" if base_system else "") + (
+    conclude_parts = [part for part in (base_system,) if part]
+    conclude_parts.append(
         "Tu as atteint le nombre maximum d'étapes d'outils. "
         "Donne maintenant une réponse finale claire à l'utilisateur sans appeler d'outil."
     )
+    if summary_block:
+        conclude_parts.append(summary_block)
+    conclude_system = "\n\n".join(conclude_parts)
     return messages, conclude_system
 
 
@@ -681,12 +691,16 @@ async def _agent_events(
     plugin_permissions: dict[str, str] | None = None,
     tool_permissions: dict[str, str] | None = None,
     conversation_id: str | None = None,
+    history_summary: str = "",
 ) -> AsyncIterator[dict[str, Any]]:
     """Core loop shared by the blocking and the streaming entry points."""
     enabled_tools = plugin_manager.get_enabled_tools() if use_agent else []
     tracker = UsageTracker(context_limit=get_context_limit(model_cfg))
     usage_var.set(tracker)  # providers report real token counts into it
     history_budget = _history_budget(max_history_chars, tracker.context_limit)
+    summary = history_summary.strip()
+    if summary:
+        history_budget = max(1000, history_budget - len(summary) - 120)
     include_images = supports_vision(model_cfg)
 
     # Plain chat (no agent / no tool available)
@@ -699,6 +713,7 @@ async def _agent_events(
             history_budget,
             user_images=user_images,
             include_images=include_images,
+            history_summary=summary,
         )
         full = ""
         tracker.begin_call()
@@ -731,6 +746,7 @@ async def _agent_events(
             native=True,
             user_images=user_images,
             include_images=include_images,
+            history_summary=summary,
         )
         try:
             async for event in _loop_native(model_cfg, messages, conclude_system, ctx, max_steps, temperature, tracker):
@@ -748,6 +764,7 @@ async def _agent_events(
         history_budget,
         user_images=user_images,
         include_images=include_images,
+        history_summary=summary,
     )
     async for event in _loop_text(model_cfg, messages, conclude_system, ctx, max_steps, temperature, tracker):
         yield event
@@ -767,6 +784,7 @@ async def run_agent_chat(
     plugin_permissions: dict[str, str] | None = None,
     tool_permissions: dict[str, str] | None = None,
     conversation_id: str | None = None,
+    history_summary: str = "",
 ) -> dict[str, Any]:
     """Run either a direct chat or an agent loop with plugin tools (no streaming)."""
     async for event in _agent_events(
@@ -774,7 +792,7 @@ async def run_agent_chat(
         max_steps, temperature, max_history_chars, stream=False,
         confirm_dangerous=confirm_dangerous, user_images=user_images,
         plugin_permissions=plugin_permissions, tool_permissions=tool_permissions,
-        conversation_id=conversation_id,
+        conversation_id=conversation_id, history_summary=history_summary,
     ):
         if event["type"] == "done":
             return {"reply": event["reply"], "steps": event["steps"], "usage": event.get("usage")}
@@ -795,6 +813,7 @@ async def run_agent_stream(
     plugin_permissions: dict[str, str] | None = None,
     tool_permissions: dict[str, str] | None = None,
     conversation_id: str | None = None,
+    history_summary: str = "",
 ) -> AsyncIterator[dict[str, Any]]:
     """Stream agent steps and final response tokens as structured events."""
     async for event in _agent_events(
@@ -802,6 +821,6 @@ async def run_agent_stream(
         max_steps, temperature, max_history_chars, stream=True,
         confirm_dangerous=confirm_dangerous, user_images=user_images,
         plugin_permissions=plugin_permissions, tool_permissions=tool_permissions,
-        conversation_id=conversation_id,
+        conversation_id=conversation_id, history_summary=history_summary,
     ):
         yield event

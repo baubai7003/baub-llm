@@ -19,6 +19,7 @@ Une application simple et modulaire pour utiliser des modèles d'IA **locaux** (
 - `memory_store.py` — Mémoire à long terme (`data/memory.json`)
 - `backup.py` — Export / restauration des données utilisateur (archive `.zip` dans `data/sauvegardes/`, sauvegardes automatiques avant mise à jour et restauration)
 - `journal.py` — Journal des actions de l'agent (`data/agent_journal.json`) avec annulation des actions annulables
+- `context_summary.py` — Résumé automatique du contexte : compacte les anciens messages d'une longue discussion en un résumé conservé
 - `static/` — Interface web basique (HTML / CSS / JS sans build)
 - `installer/BaubLLM.iss` — Script Inno Setup de l'installateur Windows (installation par utilisateur, désinstallateur)
 - `build_exe.ps1` / `build_installer.ps1` — Construction de `BaubLLM.exe` et de l'installateur `dist\BaubLLM-Setup-<version>.exe`
@@ -116,8 +117,8 @@ Prérequis : [Inno Setup](https://jrsoftware.org/isdl.php) 6 ou 7 (`ISCC.exe` da
 Pousser un tag de version déclenche `.github/workflows/release.yml` : construction de `BaubLLM.exe` (tests + PyInstaller, moteur GGUF compilé en AVX2 avec repli sur la roue officielle), compilation de l'installateur Inno Setup, puis création de la release GitHub avec le fichier unique `BaubLLM-Setup-<version>.exe` :
 
 ```powershell
-git tag v1.9.0
-git push origin v1.9.0
+git tag v1.10.0
+git push origin v1.10.0
 ```
 
 ## Vérifier la compatibilité avant de télécharger un modèle
@@ -143,6 +144,11 @@ Sur ce PC (Ryzen 5 7430U), la roue officielle `llama-cpp-python 0.3.38` pour Win
 ```
 
 En cas d'échec de chargement d'un modèle GGUF, le message d'erreur affiché dans le chat inclut automatiquement le diagnostic du fichier (en-tête GGUF lu localement : architecture, nombre de couches, quantification, fichier incomplet ou module MTP, compatibilité avec le moteur installé, RAM et disque).
+
+## Nouveautés de la version 1.10
+
+- **Résumé automatique du contexte** : lorsqu'une discussion devient longue par rapport au budget d'historique (limite du modèle GGUF/Ollama ou « Contexte max »), les anciens messages sont résumés par le modèle (faits, décisions, préférences, chiffres, tâches et questions ouvertes) et remplacés dans l'envoi par un résumé conservé avec les 6 derniers messages. Le résumé est mis à jour de façon incrémentale à chaque compactage, découpé en plusieurs passages pour les petits modèles locaux, et affiché dans le chat sous la carte dépliable **Contexte compacté**. Il est invalidé automatiquement si l'on modifie un message résumé ou change de branche/variante, réutilisé par le **Comparateur** sans régénération, et une erreur du modèle de résumé ne bloque jamais la discussion. Case **Résumé automatique du contexte** dans **Tâches & Réglages** (activée par défaut) ; le mode Démo hors-ligne ne lance pas de résumé.
+- **Jauge de contexte** : une jauge **Contexte** dans la barre supérieure du chat indique l'occupation estimée du budget d'historique (messages récents + résumé compacté, ≈ 3,3 caractères par token, hors invite système et outils). Elle passe en orange à partir de 72 % (**Compactage automatique proche**) et en rouge au-delà de 100 % (**Budget de contexte atteint**). Un clic ouvre le détail : caractères/tokens utilisés et budget, part du résumé et des messages récents, fenêtre du modèle et état du résumé automatique.
 
 ## Nouveautés de la version 1.9
 

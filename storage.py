@@ -94,6 +94,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "last_run_version": "",
     "gguf_context_size": 4096,
     "memory_enabled": True,
+    "auto_summary_enabled": True,
     "check_updates": True,
     "active_profile_id": "default",
     "custom_profiles": [],

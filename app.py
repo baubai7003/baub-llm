@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field
 
 import attachments
 import backup
+import context_summary
 import journal
 import memory_store
 import model_compat
@@ -112,7 +113,7 @@ async def lifespan(_app: FastAPI):
     await close_http_client()
 
 
-app = FastAPI(title="Baub LLM", version="1.9.0", lifespan=lifespan)
+app = FastAPI(title="Baub LLM", version="1.10.0", lifespan=lifespan)
 
 
 def _hostname(value: str) -> str:
@@ -157,6 +158,7 @@ def _sanitize_model(model: dict[str, Any]) -> dict[str, Any]:
     copy["api_key"] = ""
     copy["has_api_key"] = bool(raw_key.strip())
     copy["api_key_masked"] = _mask_api_key(raw_key)
+    copy["context_limit"] = get_context_limit(model)
     return copy
 
 
@@ -201,15 +203,19 @@ def _local_model_files_info() -> list[dict[str, Any]]:
 
 def _public_conversations(conversations: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Conversations for the interface (attachment texts removed: they stay on the server)."""
-    return [
-        {
+    result = []
+    for conv in conversations:
+        item = {
             "pinned": False,
             "archived": False,
-            **c,
-            "messages": [attachments.public_view(m) for m in c.get("messages", [])],
+            **{key: value for key, value in conv.items() if key != "context_summary"},
+            "messages": [attachments.public_view(m) for m in conv.get("messages", [])],
         }
-        for c in conversations
-    ]
+        summary = context_summary.valid_summary(conv)
+        if summary:
+            item["context_summary"] = context_summary.public_view(summary)
+        result.append(item)
+    return result
 
 
 def _public_conversation(conv: dict[str, Any]) -> dict[str, Any]:
@@ -225,6 +231,8 @@ class PreparedChat:
     history: list[dict[str, Any]]
     user_text: str
     user_images: list[dict[str, str]] | None = None
+    history_summary: str = ""
+    pending_summary: dict[str, Any] | None = None
     # Regenerate / edit: replaces the conversation's messages once the new reply succeeds.
     # Nothing is written to disk before that, so a provider failure leaves the history intact.
     replace_messages: list[dict[str, Any]] | None = None
@@ -473,14 +481,23 @@ async def _prepare_chat_context(req: ChatRequest) -> PreparedChat:
         conv["messages"].append(user_msg)
         storage.save_conversations(conversations)
 
+    summary_text, agent_history, pending_summary = await context_summary.compact_history(
+        config,
+        model_cfg,
+        history_before,
+        conv.get("context_summary") if conv else None,
+    )
+
     return PreparedChat(
         config=config,
         model_cfg=model_cfg,
         conv_id=conv["id"],
         title=conv.get("title", ""),
-        history=history_before,
+        history=agent_history,
         user_text=attachments.model_text(user_msg),
         user_images=attachments.model_images(user_msg),
+        history_summary=summary_text,
+        pending_summary=pending_summary,
         replace_messages=replace_messages,
         regenerate_variants=regenerate_variants,
     )
@@ -505,6 +522,12 @@ def _save_assistant_reply(prepared: PreparedChat, assistant_msg: dict[str, Any])
         messages = [*conv["messages"], assistant_msg]
     _sync_branch_response(messages)
     conv["messages"] = messages
+    pending = prepared.pending_summary
+    current = conv.get("context_summary")
+    if pending is not None and context_summary.summary_for_messages(pending, messages):
+        conv["context_summary"] = copy.deepcopy(pending)
+    elif not context_summary.summary_for_messages(current, messages):
+        conv.pop("context_summary", None)
     storage.save_conversations(conversations)
     return conv
 
@@ -570,6 +593,7 @@ def _agent_kwargs(prepared: PreparedChat, req: ChatRequest) -> dict[str, Any]:
         "tool_permissions": dict(config.get("tool_permissions") or {}),
         "conversation_id": prepared.conv_id,
         "user_images": prepared.user_images or [],
+        "history_summary": prepared.history_summary,
     }
 
 
@@ -704,6 +728,7 @@ class ConfigPayload(BaseModel):
     tool_permissions: dict[str, Literal["ask", "allow", "block"]] | None = None
     active_profile_id: str | None = None
     memory_enabled: bool | None = None
+    auto_summary_enabled: bool | None = None
     gguf_context_size: int | None = Field(default=None, ge=512, le=131072)
     enabled_plugins: list[str] | None = None
     check_updates: bool | None = None
@@ -946,6 +971,7 @@ async def _compare_stream_events(
     history: list[dict[str, Any]],
     req: CompareRequest,
     conversation_id: str | None,
+    history_summary: str = "",
 ) -> AsyncIterator[str]:
     run_id = (req.run_id or "").strip()[:64] or uuid.uuid4().hex
     current_task = asyncio.current_task()
@@ -967,6 +993,7 @@ async def _compare_stream_events(
             "plugin_permissions": dict(config.get("plugin_permissions") or {}),
             "tool_permissions": dict(config.get("tool_permissions") or {}),
             "conversation_id": None,
+            "history_summary": history_summary,
         }
         try:
             async for event in run_agent_stream(**kwargs):
@@ -1059,9 +1086,17 @@ async def api_compare_stream(req: CompareRequest) -> StreamingResponse:
         if conversation is None:
             raise HTTPException(status_code=404, detail="Discussion introuvable.")
     history = list(conversation.get("messages") or []) if conversation else []
+    history_summary = ""
+    if conversation and config.get("auto_summary_enabled", True):
+        valid = context_summary.valid_summary(conversation)
+        if valid:
+            history_summary = valid["text"]
+            history = history[valid["covered"]:]
     req = req.model_copy(update={"message": message})
     return StreamingResponse(
-        _compare_stream_events(config, model_a, model_b, history, req, req.conversation_id),
+        _compare_stream_events(
+            config, model_a, model_b, history, req, req.conversation_id, history_summary=history_summary
+        ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -1555,6 +1590,8 @@ def api_switch_message_variant(
         conv["messages"] = new_messages
     else:
         raise HTTPException(status_code=400, detail="Ce message ne peut pas être modifié.")
+    if not context_summary.summary_for_messages(conv.get("context_summary"), conv["messages"]):
+        conv.pop("context_summary", None)
     storage.save_conversations(conversations)
     return {"conversation": _public_conversation(conv), "conversations": _public_conversations(conversations)}
 
@@ -1915,6 +1952,8 @@ def api_update_config(payload: ConfigPayload) -> dict[str, Any]:
         cfg["active_profile_id"] = payload.active_profile_id
     if payload.memory_enabled is not None:
         cfg["memory_enabled"] = payload.memory_enabled
+    if payload.auto_summary_enabled is not None:
+        cfg["auto_summary_enabled"] = payload.auto_summary_enabled
     if payload.check_updates is not None:
         cfg["check_updates"] = payload.check_updates
     if payload.gguf_context_size is not None:
