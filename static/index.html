@@ -73,23 +73,52 @@
           <div class="topbar-group">
             <label for="model-select">Modèle :</label>
             <select id="model-select"></select>
-            <label for="profile-select">Profil :</label>
-            <select id="profile-select" title="Comportement de l'assistant"></select>
-            <span id="model-badge" class="badge"></span>
-            <span id="token-badge" class="badge token-badge hidden"></span>
           </div>
-          <div class="topbar-group">
+          <div class="topbar-group topbar-actions">
             <label class="toggle-agent">
               <input type="checkbox" id="agent-toggle" checked />
-              <span>Mode Agent (avec plugins)</span>
+              <span>Mode Agent<span class="toggle-agent-extra"> (avec plugins)</span></span>
             </label>
-            <button id="export-chat-btn" type="button" class="btn-small" title="Exporter la discussion en Markdown">
-              Exporter
-            </button>
+            <div class="topbar-menu-wrap">
+              <button
+                id="topbar-more-btn"
+                class="btn-icon topbar-more-btn"
+                type="button"
+                title="Plus d'options"
+                aria-label="Plus d'options"
+                aria-controls="topbar-menu"
+                aria-expanded="false"
+              >
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="2.5" />
+                </svg>
+              </button>
+              <div id="topbar-menu" class="topbar-menu hidden" aria-label="Options du chat">
+                <div class="menu-field">
+                  <label for="profile-select">Profil de comportement</label>
+                  <select id="profile-select" title="Comportement de l'assistant"></select>
+                </div>
+                <div class="menu-status">
+                  <span id="model-badge" class="badge"></span>
+                  <span id="token-badge" class="badge token-badge hidden"></span>
+                </div>
+                <div id="quick-tasks-section" class="menu-section">
+                  <span class="menu-heading">Tâches rapides</span>
+                  <div id="quick-tasks" class="quick-tasks"></div>
+                </div>
+                <div class="menu-sep"></div>
+                <button id="export-chat-btn" type="button" class="menu-item" title="Exporter la discussion en Markdown">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <path d="M7 10l5 5 5-5" />
+                    <path d="M12 15V3" />
+                  </svg>
+                  <span>Exporter la discussion</span>
+                </button>
+              </div>
+            </div>
           </div>
         </header>
-
-        <div id="quick-tasks" class="quick-tasks"></div>
 
         <div id="messages" class="messages"></div>
 

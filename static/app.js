@@ -343,6 +343,7 @@ function attachCodeCopyHandlers(container) {
 function switchView(view) {
   const target = document.getElementById(`view-${view}`);
   if (!target) return;
+  closeTopbarMenu();
   document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
   document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v === target));
   if (view === "settings") {
@@ -484,13 +485,19 @@ function renderModelSelect() {
 
 function renderQuickTasks() {
   const bar = document.getElementById("quick-tasks");
+  const section = document.getElementById("quick-tasks-section");
   bar.innerHTML = "";
+  if (section) section.classList.toggle("hidden", state.tasks.length === 0);
   state.tasks.forEach((t) => {
     const btn = document.createElement("button");
+    btn.type = "button";
     btn.className = "quick-task-btn";
     btn.textContent = t.title;
     btn.title = t.prompt;
-    btn.onclick = () => sendMessage(t.prompt, t.use_agent);
+    btn.onclick = () => {
+      closeTopbarMenu();
+      sendMessage(t.prompt, t.use_agent);
+    };
     bar.appendChild(btn);
   });
 }
@@ -863,7 +870,7 @@ function buildWelcomeElement() {
     </div>
     <p class="welcome-tip">
       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
-      Joignez un PDF, un document ou une image avec le trombone, ou lancez une tâche rapide ci-dessus.
+      Joignez un PDF, un document ou une image avec le trombone, ou lancez une tâche rapide via le menu ⋯ en haut à droite.
     </p>
   `;
   wrap.querySelectorAll("[data-goto]").forEach((btn) => {
@@ -1782,6 +1789,7 @@ document.getElementById("profile-select").addEventListener("change", async (e) =
   try {
     const res = await api("/api/config", { method: "POST", body: JSON.stringify({ active_profile_id: e.target.value }) });
     state.config = res.config;
+    closeTopbarMenu();
   } catch (err) {
     showToast(err.message, true);
     renderProfileSelect();
@@ -2306,6 +2314,39 @@ document.getElementById("model-select").addEventListener("change", async (e) => 
   }
 });
 
+const topbarMenuBtn = document.getElementById("topbar-more-btn");
+const topbarMenu = document.getElementById("topbar-menu");
+let topbarMenuOpen = false;
+
+function setTopbarMenu(open) {
+  topbarMenuOpen = open;
+  topbarMenu.classList.toggle("hidden", !open);
+  topbarMenuBtn.classList.toggle("active", open);
+  topbarMenuBtn.setAttribute("aria-expanded", open ? "true" : "false");
+  topbarMenuBtn.title = open ? "Fermer les options" : "Plus d'options";
+}
+
+function closeTopbarMenu() {
+  if (topbarMenuOpen) setTopbarMenu(false);
+}
+
+topbarMenuBtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  setTopbarMenu(!topbarMenuOpen);
+});
+
+document.addEventListener("click", (e) => {
+  if (!topbarMenuOpen) return;
+  if (!e.target.closest(".topbar-menu-wrap")) closeTopbarMenu();
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && topbarMenuOpen) {
+    closeTopbarMenu();
+    topbarMenuBtn.focus();
+  }
+});
+
 document.getElementById("agent-toggle").addEventListener("change", async (e) => {
   try {
     const res = await api("/api/config", {
@@ -2332,6 +2373,7 @@ document.getElementById("new-chat-btn").addEventListener("click", async () => {
 });
 
 document.getElementById("export-chat-btn").addEventListener("click", () => {
+  closeTopbarMenu();
   const conv = getActiveConversation();
   if (!conv) return;
   const lines = [`# ${conv.title || "Discussion"}\n`];

@@ -215,7 +215,7 @@
 :root[data-variant="deep"] .welcome-card,
 :root[data-variant="deep"] .sidebar,
 :root[data-variant="deep"] .topbar,
-:root[data-variant="deep"] .quick-tasks,
+:root[data-variant="deep"] .topbar-menu,
 :root[data-variant="deep"] .attach-chips,
 :root[data-variant="deep"] .chat-form,
 :root[data-variant="deep"] .agent-steps {
@@ -752,12 +752,14 @@ textarea:focus-visible {
 
 /* --- Topbar --- */
 .topbar {
+  position: relative;
+  z-index: 20;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   padding: 10px 20px;
   min-height: 54px;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: space-between;
   align-items: center;
   gap: 10px 16px;
@@ -766,9 +768,18 @@ textarea:focus-visible {
 .topbar-group {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 8px;
   font-size: 13px;
+}
+
+.topbar > .topbar-group:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.topbar-actions {
+  flex: 0 0 auto;
 }
 
 .topbar-group > label {
@@ -781,6 +792,7 @@ textarea:focus-visible {
 .topbar select {
   height: 34px;
   max-width: 240px;
+  min-width: 0;
   padding: 0 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -793,6 +805,10 @@ textarea:focus-visible {
 
 .topbar select:hover {
   border-color: var(--border-strong);
+}
+
+.toggle-agent-extra {
+  white-space: nowrap;
 }
 
 .toggle-agent {
@@ -901,26 +917,140 @@ textarea:focus-visible {
   color: var(--status-err-text);
 }
 
-.quick-tasks {
+.topbar-menu-wrap {
+  position: relative;
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 8px 20px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
+  align-items: center;
 }
 
-.quick-tasks:empty {
+.topbar-more-btn.active,
+.topbar-more-btn[aria-expanded="true"] {
+  background: var(--primary-soft);
+  border-color: var(--primary-border);
+  color: var(--accent);
+}
+
+.topbar-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 60;
+  width: 300px;
+  max-width: calc(100vw - 24px);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 14px 36px rgba(15, 23, 28, 0.16);
+  transform-origin: top right;
+  animation: menu-enter 140ms ease both;
+}
+
+:root[data-theme="dark"] .topbar-menu {
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5);
+}
+
+:root[data-variant="deep"]:not([data-contrast="high"]) .topbar-menu {
+  background: rgba(255, 255, 255, 0.96);
+}
+
+:root[data-theme="dark"][data-variant="deep"]:not([data-contrast="high"]) .topbar-menu {
+  background: rgba(18, 26, 29, 0.96);
+}
+
+@keyframes menu-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.menu-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.menu-field label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.menu-field select {
+  width: 100%;
+  max-width: none;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+  transition: border-color var(--ease), box-shadow var(--ease);
+}
+
+.menu-field select:hover {
+  border-color: var(--border-strong);
+}
+
+.menu-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.menu-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.menu-heading {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.menu-sep {
+  height: 1px;
+  background: var(--border);
+  margin: 0 -12px;
+}
+
+.topbar-menu .quick-tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+
+.topbar-menu .quick-tasks:empty {
   display: none;
 }
 
 .quick-task-btn {
-  padding: 4px 10px;
-  font-size: 12px;
+  padding: 7px 9px;
+  font-family: inherit;
+  font-size: 12.5px;
   font-weight: 500;
+  text-align: left;
   background: transparent;
-  color: var(--muted);
-  border: 1px solid var(--border);
+  color: var(--text);
+  border: 1px solid transparent;
   border-radius: var(--radius);
   cursor: pointer;
   transition: background-color var(--ease), border-color var(--ease), color var(--ease);
@@ -930,6 +1060,35 @@ textarea:focus-visible {
   background: var(--primary-soft);
   border-color: var(--primary-border);
   color: var(--accent);
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  background: transparent;
+  color: var(--text);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  cursor: pointer;
+  transition: background-color var(--ease), border-color var(--ease), color var(--ease);
+}
+
+.menu-item:hover {
+  background: var(--primary-soft);
+  border-color: var(--primary-border);
+  color: var(--accent);
+}
+
+.menu-item .icon {
+  width: 16px;
+  height: 16px;
 }
 
 /* --- Messages --- */
@@ -2213,8 +2372,14 @@ hr {
   padding: 7px 14px;
 }
 
-:root[data-density="compact"] .quick-tasks {
-  padding: 6px 14px;
+:root[data-density="compact"] .topbar-menu {
+  padding: 10px;
+  gap: 10px;
+}
+
+:root[data-density="compact"] .quick-task-btn,
+:root[data-density="compact"] .menu-item {
+  padding: 6px 8px;
 }
 
 :root[data-density="compact"] .view {
@@ -2358,10 +2523,26 @@ hr {
     padding: 20px 16px 32px;
   }
   .topbar {
-    padding: 10px 12px;
-  }
-  .quick-tasks {
     padding: 8px 12px;
+    gap: 8px;
+  }
+  .topbar > .topbar-group:first-child > label {
+    display: none;
+  }
+  .topbar > .topbar-group:first-child select {
+    width: 100%;
+    max-width: none;
+    flex: 1 1 auto;
+  }
+  .topbar-actions {
+    gap: 6px;
+  }
+  .topbar-actions .toggle-agent {
+    margin-left: 0;
+    white-space: nowrap;
+  }
+  .toggle-agent-extra {
+    display: none;
   }
   .messages {
     padding: 18px 12px;
