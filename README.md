@@ -143,14 +143,17 @@ Sur ce PC (Ryzen 5 7430U), la roue officielle `llama-cpp-python 0.3.38` pour Win
 
 En cas d'échec de chargement d'un modèle GGUF, le message d'erreur affiché dans le chat inclut automatiquement le diagnostic du fichier (en-tête GGUF lu localement : architecture, nombre de couches, quantification, fichier incomplet ou module MTP, compatibilité avec le moteur installé, RAM et disque).
 
-## Nouveautés de la version 1.6.1
+## Nouveautés de la version 1.7
 
 - **Interface rafraîchie** : thème clair et thème sombre repensés (palette neutre, accent unique, boutons et champs homogènes, icônes vectorielles à la place des émojis, bascule d'agent en interrupteur, meilleure lisibilité mobile et indicateur de focus clavier) ; la bascule clair/sombre existante est conservée.
 - **Apparence personnalisable** (Tâches & Réglages → Apparence) : thème **Clair**, **Sombre** ou **Système** (suit le mode de Windows), couleur d'accent (sarcelle, bleu, ambre, violet), style **Calme** ou **Profond** (fond dégradé discret et panneaux translucides), densité **Confortable** ou **Compacte** et **contraste renforcé**. Les réglages s'appliquent immédiatement et sont mémorisés dans `config.json` (donc inclus dans la sauvegarde).
 - **Finitions et accueil** : barre latérale repliable (état mémorisé sur ce PC), transitions plus douces entre thèmes et vues, états vides soignés ; l'écran d'accueil présente les modes IA locale, serveur distant et agent/plugins avec des actions rapides vers la configuration et les réglages. Icône de l'application, du `.exe` et de l'installateur assortie à la nouvelle palette.
-- **Alerte de mise à jour** : au démarrage, l'application interroge la dernière release GitHub et affiche un bandeau « Version X disponible » avec le lien vers l'installateur (masquable pour cette version ; case « Vérifier au démarrage si une nouvelle version est disponible » dans **Tâches & Réglages**, activée par défaut).
 - **Étapes de l'agent en direct** : en mode agent, chaque appel d'outil apparaît dans le chat dès qu'il démarre (outil, arguments, puis statut : en cours, en attente de confirmation, terminé, erreur ou refusé) avec son résultat ; la carte « Actions de l'agent » reste repliable (ouverte pendant la génération et en cas d'erreur) et indique le nombre d'étapes en échec.
 - **Vision : images dans le chat** : joignez des images PNG, JPG ou WEBP (bouton 📎 ou glisser-déposer) à vos messages. Elles sont envoyées aux modèles multimodaux via Ollama (`llava`, `qwen2.5-vl`...) et les serveurs compatibles OpenAI (`gpt-4o`...), affichées en vignettes dans la zone de saisie et en aperçu dans la discussion (clic pour ouvrir en grand), stockées dans `data/attachments/` avec les autres pièces jointes (jamais en base64 dans `conversations.json`, incluses dans la sauvegarde/restauration). Les 6 images les plus récentes de la discussion (message courant prioritaire) sont transmises au modèle ; avec un modèle GGUF local direct, l'envoi d'une image est refusé avec un message explicite ; en Mode Démo, la réponse indique les images reçues. « Modifier » et « Régénérer » conservent l'image du message.
+
+## Nouveautés de la version 1.6.1
+
+- **Alerte de mise à jour** : au démarrage, l'application interroge la dernière release GitHub et affiche un bandeau « Version X disponible » avec le lien vers l'installateur (masquable pour cette version ; case « Vérifier au démarrage si une nouvelle version est disponible » dans **Tâches & Réglages**, activée par défaut).
 
 ## Nouveautés de la version 1.6
 
