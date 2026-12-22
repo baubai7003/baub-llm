@@ -66,8 +66,9 @@ function applyTheme(theme) {
   document.documentElement.setAttribute("data-theme", mode);
   const btn = document.getElementById("theme-toggle-btn");
   if (btn) {
-    btn.textContent = mode === "dark" ? "☀️" : "🌙";
-    btn.title = mode === "dark" ? "Passer en thème clair" : "Passer en thème sombre";
+    const label = mode === "dark" ? "Passer en thème clair" : "Passer en thème sombre";
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
   }
 }
 
@@ -399,7 +400,7 @@ function renderQuickTasks() {
   state.tasks.forEach((t) => {
     const btn = document.createElement("button");
     btn.className = "quick-task-btn";
-    btn.textContent = `⚡ ${t.title}`;
+    btn.textContent = t.title;
     btn.title = t.prompt;
     btn.onclick = () => sendMessage(t.prompt, t.use_agent);
     bar.appendChild(btn);
@@ -407,11 +408,11 @@ function renderQuickTasks() {
 }
 
 const STEP_STATUS_LABELS = {
-  ok: "✅ Terminé",
-  error: "❌ Erreur",
-  refused: "🚫 Refusé",
-  running: "⏳ En cours…",
-  confirm: "⏳ En attente de confirmation",
+  ok: "Terminé",
+  error: "Erreur",
+  refused: "Refusé",
+  running: "En cours…",
+  confirm: "En attente de confirmation",
 };
 
 function formatStepArgs(args) {
@@ -462,7 +463,7 @@ function buildStepsDetails(steps, opts = {}) {
   details.className = "agent-steps";
   const failed = steps.filter((s) => ["error", "refused"].includes(stepStatusOf(s))).length;
   const summary = document.createElement("summary");
-  summary.textContent = `🔧 Actions de l'agent (${steps.length} étape(s)${failed ? `, ${failed} en échec` : ""})`;
+  summary.textContent = `Actions de l'agent (${steps.length} étape(s)${failed ? `, ${failed} en échec` : ""})`;
   details.appendChild(summary);
 
   steps.forEach((s) => details.appendChild(buildStepItem(s)));
@@ -483,7 +484,7 @@ function buildUsageText(u) {
   if (!u) return "";
   const approx = u.exact === false ? "≈ " : "";
   const parts = [
-    `📊 ${approx}${formatNumber(u.total_tokens)} tokens (↑ ${formatNumber(u.prompt_tokens)} · ↓ ${formatNumber(
+    `${approx}${formatNumber(u.total_tokens)} tokens (↑ ${formatNumber(u.prompt_tokens)} · ↓ ${formatNumber(
       u.completion_tokens
     )})`,
   ];
@@ -536,7 +537,7 @@ function showConfirmCard(container, evt, scrollBox, onDecision) {
 
   const title = document.createElement("div");
   title.className = "confirm-title";
-  title.textContent = `⚠️ L'agent demande l'autorisation d'utiliser l'outil « ${evt.tool} »`;
+  title.textContent = `L'agent demande l'autorisation d'utiliser l'outil « ${evt.tool} »`;
 
   const desc = document.createElement("div");
   desc.className = "item-sub";
@@ -566,9 +567,9 @@ function showConfirmCard(container, evt, scrollBox, onDecision) {
         });
         status.textContent = approved
           ? always
-            ? "✅ Autorisé (jusqu'à la fermeture de l'application)"
-            : "✅ Autorisé"
-          : "⛔ Refusé";
+            ? "Autorisé (jusqu'à la fermeture de l'application)"
+            : "Autorisé"
+          : "Refusé";
         actions.remove();
         if (onDecision) onDecision(approved);
       } catch (err) {
@@ -618,13 +619,12 @@ function createAssistantMessageElement(m, opts = {}) {
   };
 
   const btns = document.createElement("div");
-  btns.style.display = "flex";
-  btns.style.gap = "4px";
+  btns.className = "msg-header-actions";
   if (opts.canRegenerate) {
     const regenBtn = document.createElement("button");
     regenBtn.type = "button";
     regenBtn.className = "msg-copy-btn";
-    regenBtn.textContent = "🔄 Régénérer";
+    regenBtn.textContent = "Régénérer";
     regenBtn.title = "Refaire la dernière réponse";
     regenBtn.onclick = () => sendMessage("", null, { regenerate: true });
     btns.appendChild(regenBtn);
@@ -695,7 +695,7 @@ function createUserMessageElement(m, idx) {
     files.forEach((a) => {
       const chip = document.createElement("span");
       chip.className = "msg-file";
-      chip.textContent = `📎 ${a.name}${a.truncated ? " (tronqué)" : ""}`;
+      chip.textContent = a.name + (a.truncated ? " (tronqué)" : "");
       fileBox.appendChild(chip);
     });
     div.appendChild(fileBox);
@@ -707,7 +707,7 @@ function createUserMessageElement(m, idx) {
     const editBtn = document.createElement("button");
     editBtn.type = "button";
     editBtn.className = "msg-action-btn";
-    editBtn.textContent = "✏️ Modifier";
+    editBtn.textContent = "Modifier";
     editBtn.title = "Modifier ce message et refaire la suite";
     editBtn.onclick = () => startEditMessage(idx, div, m);
     actions.appendChild(editBtn);
@@ -751,7 +751,7 @@ function renderMessages() {
 
   if (!conv || !conv.messages || conv.messages.length === 0) {
     const empty = document.createElement("div");
-    empty.className = "msg assistant";
+    empty.className = "msg assistant msg-empty";
     empty.textContent =
       "Bonjour ! Sélectionnez un modèle (local Ollama ou serveur distant), activez ou non le Mode Agent, et posez votre question ou cliquez sur une tâche rapide ci-dessus.";
     box.appendChild(empty);
@@ -951,7 +951,6 @@ function formatDuration(seconds) {
 }
 
 /* --- Compatibility check (before downloading a model) --- */
-const COMPAT_ICONS = { ok: "✅", warn: "⚠️", bad: "❌", info: "ℹ️" };
 const COMPAT_LABELS = {
   ok: "Compatible avec ce PC",
   warn: "Compatible avec réserves",
@@ -959,10 +958,10 @@ const COMPAT_LABELS = {
   info: "Vérification partielle",
 };
 const COMPAT_QUICK_LABELS = {
-  ok: "✅ Taille compatible avec ce PC",
-  warn: "⚠️ Taille limite pour ce PC",
-  bad: "❌ Taille trop importante pour ce PC",
-  info: "ℹ️ Taille non vérifiée",
+  ok: "Taille compatible avec ce PC",
+  warn: "Taille limite pour ce PC",
+  bad: "Taille trop importante pour ce PC",
+  info: "Taille non vérifiée",
 };
 
 function renderSystemInfo() {
@@ -976,7 +975,7 @@ function renderSystemInfo() {
   const parts = [];
   if (s.ram_total_bytes) {
     const avail = s.ram_available_bytes ? ` (${formatBytes(s.ram_available_bytes)} libres)` : "";
-    parts.push(`🖥️ ${formatBytes(s.ram_total_bytes)} de RAM${avail}`);
+    parts.push(`${formatBytes(s.ram_total_bytes)} de RAM${avail}`);
   }
   if (s.disk_free_bytes) parts.push(`${formatBytes(s.disk_free_bytes)} libres sur le disque`);
   if (s.cpu_count) parts.push(`${s.cpu_count} cœurs CPU`);
@@ -1003,7 +1002,7 @@ function renderCompatReport(container, res) {
   container.innerHTML = "";
   const head = document.createElement("div");
   head.className = `compat-head ${res.level}`;
-  head.textContent = `${COMPAT_ICONS[res.level] || "ℹ️"} ${COMPAT_LABELS[res.level] || "Résultat"}`;
+  head.textContent = COMPAT_LABELS[res.level] || "Résultat";
   container.appendChild(head);
   if (res.model && res.model.summary) {
     const summary = document.createElement("div");
@@ -1014,7 +1013,7 @@ function renderCompatReport(container, res) {
   (res.checks || []).forEach((c) => {
     const line = document.createElement("div");
     line.className = `compat-check ${c.level}`;
-    line.textContent = `${COMPAT_ICONS[c.level] || "•"} ${c.text}`;
+    line.textContent = c.text;
     container.appendChild(line);
   });
 }
@@ -1262,7 +1261,7 @@ function renderDownloadsSection() {
         if (f.compat) {
           const badge = document.createElement("span");
           badge.className = `compat-badge ${f.compat.level}`;
-          badge.textContent = `${COMPAT_ICONS[f.compat.level] || "ℹ️"} ${COMPAT_LABELS[f.compat.level] || "Résultat"}`;
+          badge.textContent = COMPAT_LABELS[f.compat.level] || "Résultat";
           const details = [f.compat.summary, ...(f.compat.issues || [])].filter(Boolean);
           if (details.length) badge.title = details.join("\n");
           compatLine.appendChild(badge);
@@ -1288,7 +1287,7 @@ function renderDownloadsSection() {
       if (f.is_gguf) {
         const checkBtn = document.createElement("button");
         checkBtn.className = "btn-small";
-        checkBtn.textContent = "🧪 Vérifier";
+        checkBtn.textContent = "Vérifier";
         checkBtn.title = "Vérifier la compatibilité de ce fichier avec ce PC et le moteur GGUF installé";
         checkBtn.onclick = () => checkCompat({ local_file: f.filename }, box);
         actions.appendChild(checkBtn);
@@ -1440,7 +1439,7 @@ async function inspectSource(urlOrRepo) {
 
       const dlBtn = document.createElement("button");
       dlBtn.className = "btn-small";
-      dlBtn.textContent = "⬇️ Télécharger";
+      dlBtn.textContent = "Télécharger";
       dlBtn.onclick = () => startModelDownload(f.download_url, f.name);
 
       top.append(title, dlBtn);
@@ -1462,7 +1461,7 @@ async function inspectSource(urlOrRepo) {
         if (f.name.toLowerCase().endsWith(".gguf")) {
           const checkBtn = document.createElement("button");
           checkBtn.className = "btn-small";
-          checkBtn.textContent = "🧪 Tester la compatibilité";
+          checkBtn.textContent = "Tester la compatibilité";
           checkBtn.onclick = () =>
             checkCompat({ url: f.download_url, filename: f.name, size_bytes: f.size_bytes ?? null }, box);
           compatLine.appendChild(checkBtn);
@@ -1542,8 +1541,8 @@ function renderPluginsView() {
     toolsDiv.textContent =
       p.tools && p.tools.length > 0
         ? "Outils : " +
-          p.tools.map((t) => (t.dangerous ? `${t.name} ⚠️` : t.name)).join(", ") +
-          (p.tools.some((t) => t.dangerous) ? "  (⚠️ = confirmation demandée)" : "")
+          p.tools.map((t) => (t.dangerous ? `${t.name} (sensible)` : t.name)).join(", ") +
+          (p.tools.some((t) => t.dangerous) ? " — les outils sensibles demandent une confirmation" : "")
         : "Aucun outil déclaré.";
 
     box.append(top, desc, toolsDiv);
@@ -1708,9 +1707,9 @@ function renderAttachChips() {
         img.alt = a.name || "Image";
         label.appendChild(img);
       }
-      label.appendChild(document.createTextNode(`🖼️ ${a.name} · ${formatFileSize(a.bytes)}`));
+      label.appendChild(document.createTextNode(`${a.name} · ${formatFileSize(a.bytes)}`));
     } else {
-      label.textContent = `📎 ${a.name} · ${formatNumber(a.chars)} car.`;
+      label.textContent = `${a.name} · ${formatNumber(a.chars)} car.`;
     }
     chip.appendChild(label);
     const rm = document.createElement("button");
@@ -1999,7 +1998,7 @@ async function sendMessage(overrideText = null, overrideAgent = null, opts = {})
     const liveTokens = estimateTokens(liveMsg.content);
     const liveSeconds = (Date.now() - liveStartedAt) / 1000;
     liveUsageEl.textContent =
-      `⏳ ≈ ${formatNumber(liveTokens)} tokens` +
+      `≈ ${formatNumber(liveTokens)} tokens` +
       (liveSeconds > 0.8 ? ` · ${(liveTokens / liveSeconds).toFixed(1).replace(".", ",")} tok/s` : "");
     liveUsageEl.classList.remove("hidden");
     if (stickToBottom) box.scrollTop = box.scrollHeight;
@@ -2118,7 +2117,7 @@ async function sendMessage(overrideText = null, overrideAgent = null, opts = {})
         });
       }
     } else if (conv) {
-      conv.messages.push({ role: "assistant", content: `⚠️ Erreur : ${err.message}`, local: true });
+      conv.messages.push({ role: "assistant", content: `Erreur : ${err.message}`, local: true });
     }
   } finally {
     if (pendingRender !== null) cancelAnimationFrame(pendingRender);
@@ -2221,7 +2220,7 @@ document.getElementById("export-chat-btn").addEventListener("click", () => {
       lines.push("<details><summary>Actions de l'agent</summary>\n");
       m.steps.forEach((s) => {
         const status = stepStatusOf(s);
-        const mark = status === "error" ? " ❌" : status === "refused" ? " 🚫" : "";
+        const mark = status === "error" ? " (erreur)" : status === "refused" ? " (refusé)" : "";
         lines.push(`- Étape ${s.step} (\`${s.tool}\`)${mark} : ${s.result}`);
       });
       lines.push("\n</details>\n");
@@ -2373,7 +2372,7 @@ document.getElementById("dl-search-hf-btn").addEventListener("click", async () =
 
       const btn = document.createElement("button");
       btn.className = "btn-small";
-      btn.textContent = "📂 Voir fichiers";
+      btn.textContent = "Voir fichiers";
       btn.onclick = () => {
         document.getElementById("dl-query-input").value = r.url;
         inspectSource(r.url);
@@ -2383,7 +2382,7 @@ document.getElementById("dl-search-hf-btn").addEventListener("click", async () =
 
       const sub = document.createElement("div");
       sub.className = "item-sub";
-      sub.textContent = `⬇️ ${r.downloads} téléchargements • ♥ ${r.likes}`;
+      sub.textContent = `${r.downloads} téléchargements · ${r.likes} j'aime`;
 
       box.append(top, sub);
       resultsEl.appendChild(box);
@@ -2414,7 +2413,7 @@ document.getElementById("dl-check-btn").addEventListener("click", () => {
   if (!val.split("?")[0].toLowerCase().endsWith(".gguf")) {
     showStatus(
       statusEl,
-      "Indiquez l'URL directe d'un fichier .gguf, ou utilisez « Lister les fichiers » puis « 🧪 Tester la compatibilité » sur la version souhaitée.",
+      "Indiquez l'URL directe d'un fichier .gguf, ou utilisez « Lister les fichiers » puis « Tester la compatibilité » sur la version souhaitée.",
       true
     );
     return;
