@@ -36,6 +36,7 @@ import memory_store
 import model_compat
 import storage
 import update_check
+import voice
 from agent import broker, run_agent_chat, run_agent_stream
 from model_downloader import (
     DownloadError,
@@ -113,7 +114,7 @@ async def lifespan(_app: FastAPI):
     await close_http_client()
 
 
-app = FastAPI(title="Baub LLM", version="1.11.0", lifespan=lifespan)
+app = FastAPI(title="Baub LLM", version="1.12.0", lifespan=lifespan)
 
 
 def _hostname(value: str) -> str:
@@ -731,6 +732,8 @@ class ConfigPayload(BaseModel):
     auto_summary_enabled: bool | None = None
     gguf_context_size: int | None = Field(default=None, ge=512, le=131072)
     gguf_gpu_layers: int | None = Field(default=None, ge=-1, le=512)
+    voice_model: Literal["base", "small"] | None = None
+    voice_language: Literal["fr", "en", "auto"] | None = None
     enabled_plugins: list[str] | None = None
     check_updates: bool | None = None
 
@@ -911,6 +914,53 @@ def api_attachment_image(attachment_id: str) -> FileResponse:
         raise HTTPException(status_code=404, detail="Image jointe introuvable.")
     path, mime = found
     return FileResponse(path, media_type=mime, headers={"Cache-Control": "private, max-age=3600"})
+
+
+class VoiceDownloadPayload(BaseModel):
+    model: str | None = None
+
+
+@app.get("/api/voice/status")
+def api_voice_status() -> dict[str, Any]:
+    return voice.voice_status(storage.get_config())
+
+
+@app.post("/api/voice/start")
+def api_voice_start() -> dict[str, Any]:
+    cfg = storage.get_config()
+    try:
+        voice.start_recording(cfg.get("voice_model"))
+    except voice.VoiceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return voice.voice_status(cfg)
+
+
+@app.post("/api/voice/stop")
+def api_voice_stop() -> dict[str, Any]:
+    cfg = storage.get_config()
+    try:
+        result = voice.stop_and_transcribe(cfg.get("voice_model"), cfg.get("voice_language"))
+    except voice.VoiceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {**voice.voice_status(cfg), **result}
+
+
+@app.post("/api/voice/cancel")
+def api_voice_cancel() -> dict[str, Any]:
+    cfg = storage.get_config()
+    cancelled = voice.cancel_recording()
+    return {**voice.voice_status(cfg), "cancelled": cancelled}
+
+
+@app.post("/api/voice/model/download")
+def api_voice_model_download(payload: VoiceDownloadPayload | None = None) -> dict[str, Any]:
+    cfg = storage.get_config()
+    model_key = payload.model if payload and payload.model else cfg.get("voice_model")
+    try:
+        voice.start_model_download(model_key)
+    except voice.VoiceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return voice.voice_status(cfg)
 
 
 @app.post("/api/profiles")
@@ -1961,6 +2011,10 @@ def api_update_config(payload: ConfigPayload) -> dict[str, Any]:
         cfg["gguf_context_size"] = payload.gguf_context_size
     if payload.gguf_gpu_layers is not None:
         cfg["gguf_gpu_layers"] = payload.gguf_gpu_layers
+    if payload.voice_model is not None:
+        cfg["voice_model"] = payload.voice_model
+    if payload.voice_language is not None:
+        cfg["voice_language"] = payload.voice_language
     if payload.confirm_dangerous_tools is not None:
         cfg["confirm_dangerous_tools"] = payload.confirm_dangerous_tools
     if payload.plugin_permissions is not None:

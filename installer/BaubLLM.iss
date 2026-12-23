@@ -1,10 +1,10 @@
 ﻿; Installateur Windows de Baub LLM (Inno Setup 6/7)
-; Compile par build_installer.ps1 : ISCC.exe /DAppVersion=1.11.0 installer\BaubLLM.iss
+; Compile par build_installer.ps1 : ISCC.exe /DAppVersion=1.12.0 installer\BaubLLM.iss
 ; Installation par utilisateur (sans droits administrateur) : les donnees (data/, models_locaux/)
 ; sont ecrites a cote de BaubLLM.exe, dans un dossier modifiable.
 
 #ifndef AppVersion
-  #define AppVersion "1.11.0"
+  #define AppVersion "1.12.0"
 #endif
 
 #define AppName "Baub LLM"

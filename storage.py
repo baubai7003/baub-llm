@@ -94,6 +94,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "last_run_version": "",
     "gguf_context_size": 4096,
     "gguf_gpu_layers": -1,
+    "voice_model": "small",
+    "voice_language": "fr",
     "memory_enabled": True,
     "auto_summary_enabled": True,
     "check_updates": True,

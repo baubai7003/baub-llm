@@ -777,3 +777,78 @@ def test_cancel_running_stream_saves_partial_reply(client, monkeypatch):
     assert last["role"] == "assistant"
     assert last["content"] == "Début de réponse"
     assert last["interrupted"] is True
+
+
+def test_voice_defaults_and_config_validation(client):
+    state = client.get("/api/state").json()
+    assert state["config"]["voice_model"] == "small"
+    assert state["config"]["voice_language"] == "fr"
+    r = client.post("/api/config", json={"voice_model": "base", "voice_language": "en"})
+    assert r.status_code == 200
+    assert r.json()["config"]["voice_model"] == "base"
+    assert r.json()["config"]["voice_language"] == "en"
+    assert client.post("/api/config", json={"voice_model": "huge"}).status_code == 422
+    assert client.post("/api/config", json={"voice_language": "de"}).status_code == 422
+
+
+def test_voice_endpoints_delegate_to_module(client, monkeypatch):
+    import app as app_module
+
+    calls = []
+
+    def fake_status(cfg=None):
+        return {
+            "recording": False,
+            "model": cfg.get("voice_model") if cfg else "small",
+            "model_ready": True,
+            "download": {"active": False, "error": ""},
+            "models": [],
+        }
+
+    monkeypatch.setattr(app_module.voice, "voice_status", fake_status)
+    monkeypatch.setattr(app_module.voice, "start_recording", lambda key: calls.append(("start", key)))
+    monkeypatch.setattr(
+        app_module.voice,
+        "stop_and_transcribe",
+        lambda key, lang: calls.append(("stop", key, lang))
+        or {"text": "bonjour", "duration_seconds": 1.2, "processing_seconds": 0.3, "silent": False},
+    )
+    monkeypatch.setattr(app_module.voice, "cancel_recording", lambda: calls.append(("cancel",)) or True)
+    monkeypatch.setattr(app_module.voice, "start_model_download", lambda key: calls.append(("download", key)))
+
+    status = client.get("/api/voice/status").json()
+    assert status["model"] == "small" and status["model_ready"] is True
+    started = client.post("/api/voice/start").json()
+    assert started["model"] == "small"
+    stopped = client.post("/api/voice/stop").json()
+    assert stopped["text"] == "bonjour" and stopped["silent"] is False
+    assert stopped["duration_seconds"] == 1.2
+    cancelled = client.post("/api/voice/cancel").json()
+    assert cancelled["cancelled"] is True
+    client.post("/api/voice/model/download", json={})
+    client.post("/api/voice/model/download", json={"model": "base"})
+    assert calls == [
+        ("start", "small"),
+        ("stop", "small", "fr"),
+        ("cancel",),
+        ("download", "small"),
+        ("download", "base"),
+    ]
+
+
+def test_voice_endpoint_errors_return_400(client, monkeypatch):
+    import app as app_module
+
+    def fail(*args, **kwargs):
+        raise app_module.voice.VoiceError("Aucun microphone détecté sur ce PC.")
+
+    monkeypatch.setattr(app_module.voice, "voice_status", lambda cfg=None: {"recording": False})
+    monkeypatch.setattr(app_module.voice, "start_recording", fail)
+    r = client.post("/api/voice/start")
+    assert r.status_code == 400 and r.json()["detail"] == "Aucun microphone détecté sur ce PC."
+    monkeypatch.setattr(app_module.voice, "stop_and_transcribe", fail)
+    r = client.post("/api/voice/stop")
+    assert r.status_code == 400 and "microphone" in r.json()["detail"]
+    monkeypatch.setattr(app_module.voice, "start_model_download", fail)
+    r = client.post("/api/voice/model/download", json={"model": "base"})
+    assert r.status_code == 400

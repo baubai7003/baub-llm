@@ -22,6 +22,15 @@ const state = {
 
 let downloadPollTimer = null;
 
+let voiceStatus = null;
+let voiceMode = "idle";
+let voicePromptOpen = false;
+let voiceErrorDismissed = false;
+let voiceDownloadHidden = false;
+let voiceTimer = null;
+let voicePollTimer = null;
+let voiceRecordStartedAt = 0;
+
 let toastTimer = null;
 
 function showToast(text, isError = false) {
@@ -354,6 +363,7 @@ function switchView(view) {
   if (view === "settings") {
     loadMemory();
     loadUsageStats();
+    refreshVoiceStatus();
   }
   if (view === "models") {
     refreshSystemInfo();
@@ -384,6 +394,7 @@ function renderAll() {
   loadMemory();
   loadUsageStats();
   refreshSystemInfo();
+  refreshVoiceStatus();
 }
 
 function syncConversationModelFilter() {
@@ -2575,6 +2586,11 @@ function renderSettingsView() {
   document.getElementById("s-gguf-ctx").value = state.config.gguf_context_size || 4096;
   document.getElementById("s-gguf-gpu-layers").value =
     state.config.gguf_gpu_layers !== undefined ? state.config.gguf_gpu_layers : -1;
+  document.getElementById("s-voice-model").value = state.config.voice_model === "base" ? "base" : "small";
+  document.getElementById("s-voice-language").value = ["fr", "en", "auto"].includes(state.config.voice_language)
+    ? state.config.voice_language
+    : "fr";
+  renderVoiceSettingsStatus();
   syncAppearanceControls();
 
   const list = document.getElementById("tasks-manage-list");
@@ -3608,6 +3624,400 @@ document.getElementById("plugin-form").addEventListener("submit", async (e) => {
   }
 });
 
+/* --- Dictée vocale hors-ligne --- */
+function applyVoiceStatus(status) {
+  if (!status || typeof status !== "object") return;
+  voiceStatus = status;
+  if (voiceMode === "idle" && status.recording) voiceMode = "recording";
+  if (voiceMode === "recording" && !status.recording) voiceMode = "idle";
+  renderVoiceUI();
+  scheduleVoicePoll();
+}
+
+async function refreshVoiceStatus() {
+  try {
+    const res = await api("/api/voice/status");
+    applyVoiceStatus(res);
+    return res;
+  } catch {
+    return voiceStatus;
+  }
+}
+
+function scheduleVoicePoll() {
+  const active = !!(voiceStatus && (voiceStatus.download?.active || voiceStatus.recording));
+  if (!active) {
+    if (voicePollTimer) {
+      clearTimeout(voicePollTimer);
+      voicePollTimer = null;
+    }
+    return;
+  }
+  if (voicePollTimer) return;
+  voicePollTimer = setTimeout(async () => {
+    voicePollTimer = null;
+    const wasDownloading = !!voiceStatus?.download?.active;
+    const dlModel = voiceStatus?.download?.model;
+    const res = await api("/api/voice/status").catch(() => null);
+    if (res) applyVoiceStatus(res);
+    const dl = voiceStatus?.download || {};
+    if (wasDownloading && !dl.active && dl.model === dlModel) {
+      if (dl.error) {
+        voiceErrorDismissed = false;
+        voiceDownloadHidden = false;
+        showToast(dl.error, true);
+      } else {
+        const entry = (voiceStatus?.models || []).find((m) => m.id === dlModel);
+        if (entry && entry.ready) {
+          voicePromptOpen = false;
+          showToast(`Modèle de dictée « ${entry.label} » prêt.`);
+        }
+      }
+      renderVoiceUI();
+    }
+    scheduleVoicePoll();
+  }, 800);
+}
+
+function syncVoiceTimer() {
+  const recording = voiceMode === "recording" || (voiceMode === "idle" && !!voiceStatus?.recording);
+  if (recording) {
+    if (!voiceRecordStartedAt) {
+      voiceRecordStartedAt = Date.now() - (voiceStatus?.recording_elapsed || 0) * 1000;
+    }
+    if (!voiceTimer) {
+      voiceTimer = setInterval(() => {
+        if (voiceMode === "recording" || (voiceMode === "idle" && voiceStatus?.recording)) renderVoiceUI();
+      }, 500);
+    }
+  } else {
+    voiceRecordStartedAt = 0;
+    if (voiceTimer) {
+      clearInterval(voiceTimer);
+      voiceTimer = null;
+    }
+  }
+}
+
+function renderVoiceBar() {
+  const bar = document.getElementById("voice-bar");
+  if (!bar) return;
+  const dot = document.getElementById("voice-dot");
+  const textEl = document.getElementById("voice-bar-text");
+  const progress = document.getElementById("voice-progress");
+  const fill = document.getElementById("voice-progress-fill");
+  const dlBtn = document.getElementById("voice-download-btn");
+  const cancelBtn = document.getElementById("voice-cancel-btn");
+  const status = voiceStatus;
+  const modelKey = status?.model || "small";
+  const modelEntry = (status?.models || []).find((m) => m.id === modelKey);
+  const label = modelEntry?.label || status?.model_label || "Small (précis)";
+  const size = status?.model_size_bytes || modelEntry?.size_bytes || 0;
+  const dl = status?.download || {};
+  const recording = voiceMode === "recording" || (voiceMode === "idle" && !!status?.recording);
+  const elapsed = recording
+    ? voiceRecordStartedAt
+      ? (Date.now() - voiceRecordStartedAt) / 1000
+      : status?.recording_elapsed || 0
+    : 0;
+
+  dot.classList.add("hidden");
+  dot.classList.remove("recording");
+  progress.classList.add("hidden");
+  dlBtn.classList.add("hidden");
+  cancelBtn.classList.add("hidden");
+  cancelBtn.textContent = "Annuler";
+  let show = true;
+  let showCancel = false;
+
+  if (voiceMode === "starting") {
+    textEl.textContent = "Démarrage du microphone…";
+    dot.classList.remove("hidden");
+  } else if (recording) {
+    dot.classList.remove("hidden");
+    dot.classList.add("recording");
+    textEl.textContent = `Enregistrement en cours — ${formatDuration(elapsed)} · cliquez sur le micro pour arrêter`;
+    showCancel = true;
+  } else if (voiceMode === "transcribing") {
+    textEl.textContent = "Transcription hors-ligne en cours…";
+  } else if (voiceMode === "cancelling") {
+    textEl.textContent = "Annulation de l'enregistrement…";
+  } else if (dl.active && !voiceDownloadHidden) {
+    const dlLabel = (status.models || []).find((m) => m.id === dl.model)?.label || dl.model || label;
+    textEl.textContent = `Téléchargement du modèle « ${dlLabel} » : ${dl.progress || 0} % (${formatBytes(dl.downloaded_bytes || 0)} / ${formatBytes(dl.total_bytes || 0)})…`;
+    progress.classList.remove("hidden");
+    fill.style.width = `${Math.min(100, Math.max(0, dl.progress || 0))}%`;
+    showCancel = true;
+    cancelBtn.textContent = "Masquer";
+  } else if (dl.error && !status?.model_ready && !voiceDownloadHidden && !voiceErrorDismissed) {
+    textEl.textContent = dl.error;
+    dlBtn.textContent = "Réessayer";
+    dlBtn.classList.remove("hidden");
+    showCancel = true;
+    cancelBtn.textContent = "Fermer";
+  } else if (voicePromptOpen && !status?.model_ready) {
+    textEl.textContent = `Le modèle de dictée « ${label} » (${formatBytes(size)}) n'est pas encore téléchargé.`;
+    dlBtn.textContent = `Télécharger (~${formatBytes(size)})`;
+    dlBtn.classList.remove("hidden");
+    showCancel = true;
+    cancelBtn.textContent = "Fermer";
+  } else {
+    show = false;
+  }
+
+  if (!show) {
+    bar.classList.add("hidden");
+    textEl.textContent = "";
+    return;
+  }
+  if (showCancel) cancelBtn.classList.remove("hidden");
+  bar.classList.remove("hidden");
+}
+
+function renderVoiceSettingsStatus() {
+  const statusEl = document.getElementById("voice-model-status");
+  const btn = document.getElementById("voice-settings-download-btn");
+  const prog = document.getElementById("voice-settings-progress");
+  const fill = document.getElementById("voice-settings-progress-fill");
+  if (!statusEl || !btn || !prog || !fill) return;
+  const sel = document.getElementById("s-voice-model");
+  const selected = sel && sel.value === "base" ? "base" : "small";
+  const models = voiceStatus?.models || [];
+  const entry = models.find((m) => m.id === selected);
+  const label = entry?.label || (selected === "base" ? "Base (rapide)" : "Small (précis)");
+  const size = entry?.size_bytes || (selected === "base" ? 59707625 : 190085487);
+  const dl = voiceStatus?.download || {};
+  const mic = voiceStatus?.microphone || {};
+
+  statusEl.classList.remove("voice-error");
+  prog.classList.add("hidden");
+  btn.classList.add("hidden");
+  if (!voiceStatus) {
+    statusEl.textContent = "État de la dictée en cours de chargement…";
+    return;
+  }
+
+  let isError = false;
+  let text = "";
+  if (!voiceStatus.engine_available) {
+    text = "Moteur de dictée hors-ligne indisponible (paquet pywhispercpp manquant).";
+    isError = true;
+  } else if (!voiceStatus.audio_available) {
+    text = "Module d'enregistrement audio indisponible (paquet sounddevice manquant).";
+    isError = true;
+  }
+  if (dl.active) {
+    const dlLabel = models.find((m) => m.id === dl.model)?.label || dl.model || label;
+    text = `Téléchargement du modèle « ${dlLabel} » : ${dl.progress || 0} % (${formatBytes(dl.downloaded_bytes || 0)} / ${formatBytes(dl.total_bytes || 0)})…`;
+    prog.classList.remove("hidden");
+    fill.style.width = `${Math.min(100, Math.max(0, dl.progress || 0))}%`;
+  } else if (dl.error && !entry?.ready) {
+    text = dl.error;
+    isError = true;
+    btn.textContent = `Réessayer le téléchargement (~${formatBytes(size)})`;
+    btn.classList.remove("hidden");
+  } else if (entry?.ready) {
+    const micText = mic.available
+      ? ` Microphone : ${mic.name}.`
+      : ` ${mic.error || "Aucun microphone détecté."}`;
+    text = (text ? `${text} ` : "") + `Modèle « ${label} » téléchargé (${formatBytes(size)}).${micText}`;
+    if (!mic.available) isError = true;
+  } else {
+    text = (text ? `${text} ` : "") + `Modèle « ${label} » non téléchargé (~${formatBytes(size)}).`;
+    btn.textContent = `Télécharger le modèle (~${formatBytes(size)})`;
+    btn.classList.remove("hidden");
+  }
+  if (isError) statusEl.classList.add("voice-error");
+  statusEl.textContent = text;
+}
+
+function renderVoiceUI() {
+  syncVoiceTimer();
+  const btn = document.getElementById("voice-btn");
+  if (!btn) return;
+  const busy = voiceMode === "starting" || voiceMode === "transcribing" || voiceMode === "cancelling";
+  const recording = voiceMode === "recording" || (voiceMode === "idle" && !!voiceStatus?.recording);
+  btn.classList.toggle("recording", recording);
+  btn.classList.toggle("busy", busy);
+  btn.disabled = busy;
+  btn.setAttribute("aria-pressed", recording ? "true" : "false");
+  btn.title = recording
+    ? "Arrêter la dictée et insérer le texte"
+    : "Dicter un message (hors-ligne, cliquez pour parler puis arrêter)";
+  renderVoiceBar();
+  renderVoiceSettingsStatus();
+}
+
+function insertDictationText(text) {
+  const input = document.getElementById("chat-input");
+  if (!input) return;
+  const clean = String(text || "").trim();
+  if (!clean) return;
+  const start = typeof input.selectionStart === "number" ? input.selectionStart : input.value.length;
+  const end = typeof input.selectionEnd === "number" ? input.selectionEnd : input.value.length;
+  const before = input.value.slice(0, start);
+  const after = input.value.slice(end);
+  const prefix = before && !/\s$/.test(before) ? " " : "";
+  const suffix = after && !/^\s/.test(after) ? " " : "";
+  const inserted = prefix + clean + suffix;
+  input.value = before + inserted + after;
+  const pos = (before + inserted).length;
+  input.focus();
+  input.setSelectionRange(pos, pos);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+async function startVoiceDownload(modelKey) {
+  voiceErrorDismissed = false;
+  voiceDownloadHidden = false;
+  try {
+    const res = await api("/api/voice/model/download", {
+      method: "POST",
+      body: JSON.stringify({ model: modelKey }),
+    });
+    voicePromptOpen = false;
+    applyVoiceStatus(res);
+    scheduleVoicePoll();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+async function stopVoice() {
+  if (voiceMode !== "recording") return;
+  voiceMode = "transcribing";
+  renderVoiceUI();
+  try {
+    const res = await api("/api/voice/stop", { method: "POST" });
+    voiceMode = "idle";
+    applyVoiceStatus(res);
+    if (res.text) {
+      insertDictationText(res.text);
+      showToast("Dictée insérée dans le message.");
+    } else if (res.silent) {
+      showToast("Aucune parole détectée. Réessayez en parlant plus près du micro.", true);
+    } else {
+      showToast("Aucune parole reconnue. Réessayez.", true);
+    }
+  } catch (err) {
+    voiceMode = "idle";
+    showToast(err.message, true);
+    await refreshVoiceStatus();
+    renderVoiceUI();
+  }
+}
+
+async function cancelVoice() {
+  if (voiceMode === "recording" || (voiceMode === "idle" && voiceStatus?.recording)) {
+    voiceMode = "cancelling";
+    renderVoiceUI();
+    try {
+      const res = await api("/api/voice/cancel", { method: "POST" });
+      voiceMode = "idle";
+      voicePromptOpen = false;
+      applyVoiceStatus(res);
+    } catch (err) {
+      voiceMode = "idle";
+      showToast(err.message, true);
+      await refreshVoiceStatus();
+      renderVoiceUI();
+    }
+    return;
+  }
+  voicePromptOpen = false;
+  voiceErrorDismissed = true;
+  renderVoiceUI();
+}
+
+async function toggleVoice() {
+  if (voiceMode === "starting" || voiceMode === "transcribing" || voiceMode === "cancelling") return;
+  if (voiceMode === "recording" || (voiceMode === "idle" && voiceStatus?.recording)) {
+    await stopVoice();
+    return;
+  }
+  voiceErrorDismissed = false;
+  voiceDownloadHidden = false;
+  if (!voiceStatus) await refreshVoiceStatus();
+  if (voiceMode === "recording") {
+    await stopVoice();
+    return;
+  }
+  const status = voiceStatus;
+  if (!status) {
+    showToast("État de la dictée indisponible.", true);
+    return;
+  }
+  if (!status.engine_available) {
+    showToast("Le moteur de dictée vocale n'est pas installé sur ce PC.", true);
+    return;
+  }
+  if (!status.audio_available) {
+    showToast("Le module d'enregistrement audio n'est pas installé sur ce PC.", true);
+    return;
+  }
+  if (!status.microphone?.available) {
+    showToast(status.microphone?.error || "Aucun microphone détecté sur ce PC.", true);
+    return;
+  }
+  if (!status.model_ready) {
+    voicePromptOpen = true;
+    renderVoiceUI();
+    return;
+  }
+  voiceMode = "starting";
+  voicePromptOpen = false;
+  renderVoiceUI();
+  try {
+    const res = await api("/api/voice/start", { method: "POST" });
+    voiceMode = res.recording ? "recording" : "idle";
+    if (voiceMode === "recording") {
+      voiceRecordStartedAt = Date.now() - (res.recording_elapsed || 0) * 1000;
+    }
+    applyVoiceStatus(res);
+    scheduleVoicePoll();
+  } catch (err) {
+    voiceMode = "idle";
+    showToast(err.message, true);
+    await refreshVoiceStatus();
+    renderVoiceUI();
+  }
+}
+
+document.getElementById("voice-btn").addEventListener("click", toggleVoice);
+document.getElementById("voice-cancel-btn").addEventListener("click", () => {
+  if (voiceMode === "recording" || (voiceMode === "idle" && voiceStatus?.recording)) {
+    cancelVoice();
+    return;
+  }
+  if (voiceStatus?.download?.active && !voiceDownloadHidden) {
+    voiceDownloadHidden = true;
+    renderVoiceUI();
+    return;
+  }
+  voicePromptOpen = false;
+  voiceErrorDismissed = true;
+  renderVoiceUI();
+});
+document.getElementById("voice-download-btn").addEventListener("click", () => {
+  startVoiceDownload(voiceStatus?.model || "small");
+});
+document.getElementById("voice-settings-download-btn").addEventListener("click", () => {
+  const sel = document.getElementById("s-voice-model");
+  startVoiceDownload(sel && sel.value === "base" ? "base" : "small");
+});
+document.getElementById("s-voice-model").addEventListener("change", renderVoiceSettingsStatus);
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (voiceMode === "recording" || (voiceMode === "idle" && voiceStatus?.recording)) {
+    e.preventDefault();
+    cancelVoice();
+  } else if (voicePromptOpen || (!voiceErrorDismissed && voiceStatus?.download?.error)) {
+    voicePromptOpen = false;
+    voiceErrorDismissed = true;
+    renderVoiceUI();
+  }
+});
+
 /* --- Settings & Tasks --- */
 document.getElementById("settings-form").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -3627,12 +4037,15 @@ document.getElementById("settings-form").addEventListener("submit", async (e) =>
         check_updates: document.getElementById("s-check-updates").checked,
         gguf_context_size: Number(document.getElementById("s-gguf-ctx").value) || 4096,
         gguf_gpu_layers: Number.isFinite(gpuLayersVal) ? gpuLayersVal : -1,
+        voice_model: document.getElementById("s-voice-model").value,
+        voice_language: document.getElementById("s-voice-language").value,
       }),
     });
     state.config = res.config;
     if (res.plugins) state.plugins = res.plugins;
     renderPluginsView();
     renderMessages();
+    await refreshVoiceStatus();
     showStatus(msgBox, "Réglages sauvegardés.");
   } catch (err) {
     showStatus(msgBox, err.message, true);

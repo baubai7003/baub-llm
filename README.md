@@ -16,6 +16,7 @@ Une application simple et modulaire pour utiliser des modèles d'IA **locaux** (
 - `usage.py` — Comptage des tokens et agrégation des statistiques d'usage
 - `secret_store.py` — Chiffrement Windows (DPAPI) des clés API enregistrées
 - `doc_reader.py` / `attachments.py` — Lecture des documents et pièces jointes (texte et images)
+- `voice.py` — Dictée vocale hors-ligne : capture du microphone (`sounddevice`) et transcription locale (`pywhispercpp` / whisper.cpp), téléchargement des modèles Whisper GGML dans `data/voice/`
 - `memory_store.py` — Mémoire à long terme (`data/memory.json`)
 - `backup.py` — Export / restauration des données utilisateur (archive `.zip` dans `data/sauvegardes/`, sauvegardes automatiques avant mise à jour et restauration)
 - `journal.py` — Journal des actions de l'agent (`data/agent_journal.json`) avec annulation des actions annulables
@@ -26,7 +27,7 @@ Une application simple et modulaire pour utiliser des modèles d'IA **locaux** (
 - `workspace_agent/` — Dossier sécurisé dans lequel l'agent peut lire/écrire des fichiers
 - `models_locaux/` — Modèles GGUF téléchargés
 - `tests/` — Tests automatiques (`python -m pytest`)
-- `data/` — Configuration, conversations (les textes et images des pièces jointes sont stockés à part dans `data/attachments/`), statistiques d'usage (`data/usage_stats.json`), journal de l'agent (`data/agent_journal.json`) et journal `baub.log`
+- `data/` — Configuration, conversations (les textes et images des pièces jointes sont stockés à part dans `data/attachments/`), modèles de dictée vocale (`data/voice/`), statistiques d'usage (`data/usage_stats.json`), journal de l'agent (`data/agent_journal.json`) et journal `baub.log`
 
 ## Télécharger et installer (Windows)
 
@@ -117,8 +118,8 @@ Prérequis : [Inno Setup](https://jrsoftware.org/isdl.php) 6 ou 7 (`ISCC.exe` da
 Pousser un tag de version déclenche `.github/workflows/release.yml` : construction de `BaubLLM.exe` (tests + PyInstaller, moteur GGUF `llama-cpp-python` avec backend Vulkan pour les GPU NVIDIA, AMD et Intel — repli automatique sur le processeur — et replis compilation AVX2 / roue CPU), compilation de l'installateur Inno Setup, puis création de la release GitHub avec le fichier unique `BaubLLM-Setup-<version>.exe` :
 
 ```powershell
-git tag v1.11.0
-git push origin v1.11.0
+git tag v1.12.0
+git push origin v1.12.0
 ```
 
 ## Vérifier la compatibilité avant de télécharger un modèle
@@ -130,6 +131,16 @@ Dans **Modèles & Serveurs → Télécharger un modèle**, la ligne « Ce PC : �
 - **Accélération GPU** : dans **Tâches & Réglages**, « Accélération GPU des modèles GGUF locaux » règle le nombre de couches déchargées sur la carte graphique (`-1` = toutes si le moteur le permet, `0` = processeur uniquement). Elle n'a d'effet que si le moteur `llama-cpp-python` installé est compilé avec un backend GPU (CUDA, Vulkan, Metal…) ; sinon le modèle s'exécute sur le processeur et la RAM, et le rapport de compatibilité l'indique clairement.
 - Si le fichier est hébergé sur un serveur sans lecture partielle (`Range`), seule la taille est vérifiée.
 - Les fichiers incomplets ou auxiliaires sont signalés : un module MTP/draft (ex. `mtp-...gguf`) ne contient que la couche de prédiction supplémentaire et ne peut pas être chargé seul ; un modèle découpé en plusieurs fichiers (`-00001-of-00002.gguf`) est signalé comme nécessitant toutes ses parties.
+
+## Dictée vocale hors-ligne
+
+Le bouton micro (à côté de 📎 dans la zone de saisie) permet de dicter un message : cliquez pour commencer à parler, puis cliquez à nouveau sur le micro pour arrêter et transcrire. Le texte reconnu est inséré **à la position du curseur** dans le champ de saisie, sans être envoyé automatiquement : vous pouvez le relire ou le corriger avant d'appuyer sur **Envoyer**. Pendant l'enregistrement, un bandeau rouge indique la durée ; **Échap** ou **Annuler** interrompt sans transcrire.
+
+- **Fonctionnement 100 % local** : le microphone est capté par le PC qui exécute Baub LLM (`sounddevice`) et l'audio est transcrit sur place par whisper.cpp (`pywhispercpp`). L'audio reste en mémoire le temps de la transcription (jamais écrit sur disque, jamais envoyé au modèle ni à Internet). Durée maximale d'un enregistrement : 2 minutes ; un silence trop court ou sans parole est ignoré avec un message clair.
+- **Modèle de dictée** : au premier usage, un bandeau propose de télécharger le modèle Whisper GGML depuis Hugging Face (`ggerganov/whisper.cpp`), avec barre de progression, reprise après interruption (`.part` + requête `Range`) et vérification d'empreinte SHA256. Deux modèles sont proposés dans **Tâches & Réglages → Dictée vocale** : **Small** (≈ 181 Mo, plus précis, par défaut) et **Base** (≈ 57 Mo, plus rapide). Les fichiers sont enregistrés dans `data/voice/` (hors archives de sauvegarde : ils sont retéléchargeables). Le téléchargement est aussi possible depuis les réglages, sans attendre le premier clic sur le micro.
+- **Réglages** : **Modèle de dictée vocale hors-ligne** (`small` ou `base`, clé `voice_model` dans `config.json`) et **Langue de la dictée** (français par défaut, anglais ou détection automatique, clé `voice_language`). La langue guide whisper.cpp et améliore nettement la précision.
+- **Prérequis microphone (Windows)** : vérifiez qu'un microphone est branché et que **Paramètres Windows → Confidentialité et sécurité → Microphone → Autoriser les applications de bureau à accéder à votre microphone** est activé. La disponibilité du micro est indiquée dans les réglages de dictée ; sinon un message explique le problème au clic sur le micro.
+- **Hors-ligne** : après le téléchargement du modèle, la dictée fonctionne sans connexion Internet. La transcription prend généralement quelques secondes selon la longueur de l'enregistrement et la puissance du processeur.
 
 ## Dépannage : « Impossible de charger le modèle GGUF »
 
@@ -147,6 +158,13 @@ Sur ce PC (Ryzen 5 7430U), la roue officielle `llama-cpp-python 0.3.38` pour Win
 La roue CPU compilée localement reste dans `wheels\` en secours (réinstallation : `.venv\Scripts\python -m pip install --force-reinstall --no-deps wheels\llama_cpp_python-0.3.38-py3-none-win_amd64.whl`). La roue Vulkan couvre les cartes NVIDIA, AMD et Intel ; c'est elle que l'installateur Windows publié embarque. Après avoir changé de roue, reconstruisez `BaubLLM.exe` (`.\build_exe.ps1`).
 
 En cas d'échec de chargement d'un modèle GGUF, le message d'erreur affiché dans le chat inclut automatiquement le diagnostic du fichier (en-tête GGUF lu localement : architecture, nombre de couches, quantification, fichier incomplet ou module MTP, compatibilité avec le moteur installé, RAM et disque).
+
+## Nouveautés de la version 1.12
+
+- **Dictée vocale hors-ligne** : un bouton micro à côté de 📎 permet de dicter un message (cliquez pour parler, recliquez pour arrêter). La transcription est insérée dans le champ de saisie sans envoi automatique, pour relecture. Bandeau d'enregistrement avec chronomètre, annulation par **Échap**, détection des silences et durée maximale de 2 minutes.
+- **Confidentialité** : la capture du microphone et la transcription Whisper s'exécutent entièrement sur le PC (sounddevice + pywhispercpp) ; l'audio n'est jamais écrit sur disque ni envoyé au modèle ou à Internet.
+- **Modèles Whisper à la demande** : téléchargement depuis Hugging Face avec reprise, progression et vérification SHA256 dans `data/voice/` — **Small** (≈ 181 Mo, précis, par défaut) ou **Base** (≈ 57 Mo, rapide). Un bandeau guide le premier téléchargement et les réglages **Dictée vocale** permettent de choisir le modèle, la langue (français, anglais, automatique) et de voir l'état du micro.
+- **Application Windows** : les moteurs de dictée (`pywhispercpp`, `sounddevice`) sont embarqués dans `BaubLLM.exe` et l'installateur ; les modèles de langue restent téléchargés à la demande.
 
 ## Nouveautés de la version 1.11
 

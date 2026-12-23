@@ -52,6 +52,41 @@ if ($LASTEXITCODE -eq 0) {
   $ExtraArgs += @("--exclude-module", "numpy")
 }
 
+# Dictee vocale hors-ligne (pywhispercpp + sounddevice) : DLL natives, extension et PortAudio
+$SiteDir = (& $PythonExe -c "import sysconfig; print(sysconfig.get_paths()['purelib'])").Trim()
+& $PythonExe -m pip show pywhispercpp *> $null
+if ($LASTEXITCODE -eq 0) {
+  Write-Output "pywhispercpp detecte : le moteur de dictee vocale sera inclus dans l'exe."
+  $ExtraArgs += @("--hidden-import", "pywhispercpp", "--hidden-import", "pywhispercpp.model", "--hidden-import", "_pywhispercpp", "--hidden-import", "numpy", "--copy-metadata", "pywhispercpp")
+  $WhisperDlls = Get-ChildItem -Path $SiteDir -File | Where-Object {
+    $_.Name -like "whisper-*.dll" -or $_.Name -like "ggml*.dll" -or $_.Name -like "msvcp140-*.dll" -or $_.Name -like "vcomp140-*.dll"
+  }
+  if ($WhisperDlls) {
+    foreach ($dll in $WhisperDlls) {
+      Write-Output "DLL dictee : $($dll.Name)"
+      $ExtraArgs += @("--add-binary", "$($dll.FullName);.")
+    }
+  } else {
+    Write-Warning "DLL pywhispercpp introuvables dans $SiteDir : la dictee vocale risque de ne pas fonctionner dans l'exe."
+  }
+} else {
+  Write-Warning "pywhispercpp absent : la dictee vocale ne sera pas disponible dans l'exe (python -m pip install pywhispercpp)."
+}
+
+& $PythonExe -m pip show sounddevice *> $null
+if ($LASTEXITCODE -eq 0) {
+  Write-Output "sounddevice detecte : l'enregistrement micro sera inclus dans l'exe."
+  $ExtraArgs += @("--hidden-import", "sounddevice", "--hidden-import", "_sounddevice", "--collect-all", "cffi")
+  $SdData = Join-Path $SiteDir "_sounddevice_data"
+  if (Test-Path $SdData) {
+    $ExtraArgs += @("--add-data", "$SdData;_sounddevice_data")
+  } else {
+    Write-Warning "Dossier _sounddevice_data introuvable : la dictee vocale risque de ne pas fonctionner dans l'exe."
+  }
+} else {
+  Write-Warning "sounddevice absent : la dictee vocale ne sera pas disponible dans l'exe (python -m pip install sounddevice)."
+}
+
 & $PythonExe -m PyInstaller `
   --noconfirm `
   --clean `
@@ -84,6 +119,7 @@ if ($LASTEXITCODE -eq 0) {
   --hidden-import "model_compat" `
   --hidden-import "doc_reader" `
   --hidden-import "attachments" `
+  --hidden-import "voice" `
   --hidden-import "unicodedata" `
   --hidden-import "zipfile" `
   --hidden-import "html.parser" `

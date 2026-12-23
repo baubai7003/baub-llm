@@ -191,9 +191,26 @@
 
         <div id="attach-chips" class="attach-chips hidden"></div>
 
+        <div id="voice-bar" class="voice-bar hidden" role="status" aria-live="polite">
+          <span id="voice-dot" class="voice-dot hidden" aria-hidden="true"></span>
+          <span id="voice-bar-text" class="voice-bar-text"></span>
+          <div id="voice-progress" class="voice-progress hidden"><span id="voice-progress-fill"></span></div>
+          <span class="voice-bar-actions">
+            <button type="button" id="voice-download-btn" class="btn-small hidden">Télécharger le modèle</button>
+            <button type="button" id="voice-cancel-btn" class="btn-small btn-danger hidden">Annuler</button>
+          </span>
+        </div>
+
         <form id="chat-form" class="chat-form">
           <button type="button" id="attach-btn" class="btn-icon" title="Joindre un fichier ou une image (PDF, Word, texte, PNG, JPG, WEBP...)" aria-label="Joindre un fichier ou une image">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+          </button>
+          <button type="button" id="voice-btn" class="btn-icon" title="Dicter un message (hors-ligne, cliquez pour parler puis arrêter)" aria-label="Dicter un message (hors-ligne)" aria-pressed="false">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/>
+              <path d="M19 11a7 7 0 0 1-14 0"/>
+              <path d="M12 18v3"/>
+            </svg>
           </button>
           <input
             type="file"
@@ -523,6 +540,29 @@
                   Sans moteur GGUF compilé avec accélération GPU (CUDA, Vulkan, Metal…), le modèle s'exécute sur le processeur et la RAM.
                 </small>
               </label>
+              <label>
+                Modèle de dictée vocale hors-ligne
+                <select id="s-voice-model">
+                  <option value="small">Small — précis (~181 Mo)</option>
+                  <option value="base">Base — rapide (~57 Mo)</option>
+                </select>
+                <small class="field-hint">
+                  La dictée fonctionne entièrement sur ce PC : l'audio n'est jamais envoyé sur Internet. Le texte transcrit est inséré dans le champ de saisie, à relire avant d'envoyer.
+                </small>
+              </label>
+              <label>
+                Langue de la dictée
+                <select id="s-voice-language">
+                  <option value="fr">Français</option>
+                  <option value="en">Anglais</option>
+                  <option value="auto">Détection automatique</option>
+                </select>
+              </label>
+              <div class="voice-settings-box">
+                <div id="voice-model-status" class="hint"></div>
+                <button type="button" id="voice-settings-download-btn" class="btn-small hidden">Télécharger le modèle</button>
+                <div id="voice-settings-progress" class="voice-progress hidden"><span id="voice-settings-progress-fill"></span></div>
+              </div>
               <label class="checkbox-inline">
                 <input type="checkbox" id="s-memory-enabled" checked />
                 <span>Mémoire entre discussions (l'assistant retrouve les informations enregistrées)</span>
