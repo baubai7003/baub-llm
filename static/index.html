@@ -309,7 +309,7 @@
 
           <div class="download-controls" style="margin-top: 8px;">
             <button type="button" id="dl-check-btn" class="btn-secondary">Tester la compatibilité avec ce PC</button>
-            <span class="hint" style="margin: 0;">Collez l'URL directe d'un fichier <code>.gguf</code>, ou utilisez « Lister les fichiers » puis « Tester la compatibilité » sur la version voulue : RAM, espace disque et support du moteur GGUF sont vérifiés avant le téléchargement.</span>
+            <span class="hint" style="margin: 0;">Collez l'URL directe d'un fichier <code>.gguf</code>, ou utilisez « Lister les fichiers » puis « Tester la compatibilité » sur la version voulue : RAM, GPU, espace disque et support du moteur GGUF sont vérifiés avant le téléchargement.</span>
           </div>
           <div id="dl-compat-report" class="compat-box hidden"></div>
 
@@ -515,6 +515,13 @@
               <label>
                 Taille du contexte des modèles GGUF locaux (tokens ; plus grand = plus de mémoire vive utilisée)
                 <input type="number" id="s-gguf-ctx" min="512" max="131072" step="512" value="4096" />
+              </label>
+              <label>
+                Accélération GPU des modèles GGUF locaux (couches déchargées sur la carte graphique : -1 = toutes si le moteur le permet, 0 = processeur uniquement)
+                <input type="number" id="s-gguf-gpu-layers" min="-1" max="512" step="1" value="-1" />
+                <small class="field-hint">
+                  Sans moteur GGUF compilé avec accélération GPU (CUDA, Vulkan, Metal…), le modèle s'exécute sur le processeur et la RAM.
+                </small>
               </label>
               <label class="checkbox-inline">
                 <input type="checkbox" id="s-memory-enabled" checked />

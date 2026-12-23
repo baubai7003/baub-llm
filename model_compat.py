@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import importlib.metadata
 import importlib.util
+import json
 import os
 import platform
 import re
 import shutil
 import struct
+import subprocess
 import threading
 from pathlib import Path
 from typing import Any
@@ -147,6 +149,134 @@ def _disk_free_bytes() -> int | None:
         return None
 
 
+_GPU_CACHE: list[dict[str, Any]] | None = None
+
+
+def _normalize_gpu_name(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower().replace("(tm)", "").replace("™", ""))
+
+
+def _windows_registry_vram() -> dict[str, int]:
+    """Dedicated VRAM per adapter name (64-bit, unlike WMI AdapterRAM) from the Windows registry."""
+    result: dict[str, int] = {}
+    base = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base) as key:
+            index = 0
+            while True:
+                try:
+                    sub = winreg.EnumKey(key, index)
+                except OSError:
+                    break
+                index += 1
+                if not sub[:4].isdigit():
+                    continue
+                try:
+                    with winreg.OpenKey(key, sub) as adapter:
+                        desc, _ = winreg.QueryValueEx(adapter, "DriverDesc")
+                        size, _ = winreg.QueryValueEx(adapter, "HardwareInformation.qwMemorySize")
+                except OSError:
+                    continue
+                if isinstance(size, bytes):
+                    size = int.from_bytes(size[:8], "little")
+                if isinstance(desc, str) and isinstance(size, int) and size > 0:
+                    result[_normalize_gpu_name(desc)] = size
+    except OSError:
+        return {}
+    return result
+
+
+def _detect_windows_gpus() -> list[dict[str, Any]]:
+    script = (
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+        "Get-CimInstance Win32_VideoController | "
+        "Select-Object Name,AdapterRAM,DriverVersion | ConvertTo-Json -Compress"
+    )
+    try:
+        completed = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True,
+            timeout=10,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        raw = completed.stdout.decode("utf-8", errors="replace").strip()
+        data = json.loads(raw) if raw else []
+    except (OSError, subprocess.SubprocessError, ValueError):
+        data = []
+    if isinstance(data, dict):
+        data = [data]
+    registry = _windows_registry_vram()
+    gpus: list[dict[str, Any]] = []
+    for item in data if isinstance(data, list) else []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("Name") or "").strip()
+        if not name:
+            continue
+        try:
+            adapter_ram = int(item.get("AdapterRAM") or 0)
+        except (TypeError, ValueError):
+            adapter_ram = 0
+        vram = registry.get(_normalize_gpu_name(name), 0) or adapter_ram
+        gpus.append({"name": name, "vram_bytes": vram or None, "driver": str(item.get("DriverVersion") or "")})
+    return gpus
+
+
+def _detect_nvidia_smi_gpus() -> list[dict[str, Any]]:
+    try:
+        completed = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            timeout=5,
+            check=False,
+            text=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    gpus: list[dict[str, Any]] = []
+    for line in completed.stdout.splitlines():
+        parts = [part.strip() for part in line.split(",")]
+        if len(parts) < 2 or not parts[0]:
+            continue
+        try:
+            vram = int(float(parts[1]) * 1024 * 1024)
+        except ValueError:
+            vram = 0
+        gpus.append({"name": parts[0], "vram_bytes": vram or None, "driver": parts[2] if len(parts) > 2 else ""})
+    return gpus
+
+
+def _probe_gpus() -> list[dict[str, Any]]:
+    if os.name == "nt":
+        return _detect_windows_gpus()
+    if platform.system() == "Darwin":
+        return []
+    return _detect_nvidia_smi_gpus()
+
+
+def detect_gpus() -> list[dict[str, Any]]:
+    """Graphics adapters of this PC (name, memory), detected once and cached."""
+    global _GPU_CACHE
+    if _GPU_CACHE is None:
+        _GPU_CACHE = _probe_gpus()
+    return [dict(gpu) for gpu in _GPU_CACHE]
+
+
+def llama_gpu_support() -> bool:
+    """Whether the installed llama-cpp-python engine can offload layers to a GPU."""
+    try:
+        if importlib.util.find_spec("llama_cpp") is None:
+            return False
+        from llama_cpp import llama_cpp as backend
+
+        return bool(backend.llama_supports_gpu_offload())
+    except Exception:  # noqa: BLE001 - information facultative (moteur absent ou API différente)
+        return False
+
+
 def llama_cpp_version() -> str | None:
     """Version of the installed `llama-cpp-python` package, or None when absent."""
     if importlib.util.find_spec("llama_cpp") is None:
@@ -182,6 +312,8 @@ def get_system_info() -> dict[str, Any]:
         "disk_free_bytes": _disk_free_bytes(),
         "cpu": platform.processor() or os.environ.get("PROCESSOR_IDENTIFIER") or "",
         "cpu_count": os.cpu_count(),
+        "gpus": detect_gpus(),
+        "gpu_offload_supported": llama_gpu_support(),
         "llama_cpp_version": version,
         "gguf_ready": version is not None,
     }
@@ -443,6 +575,32 @@ def assess_compatibility(
                 "bad",
                 f"Trop volumineux pour la RAM de ce PC ({_fmt_go(size_bytes)} pour {_fmt_go(total)}) : "
                 "choisissez une quantification plus petite.",
+            )
+
+    gpus = sysinfo.get("gpus") or []
+    if is_gguf and size_bytes and gpus:
+        gpu = max(gpus, key=lambda item: int(item.get("vram_bytes") or 0))
+        gpu_name = gpu.get("name") or "GPU"
+        vram = int(gpu.get("vram_bytes") or 0)
+        vram_label = f" ({_fmt_go(vram)})" if vram else ""
+        if sysinfo.get("gpu_offload_supported"):
+            if vram and size_bytes <= vram * 0.9:
+                add(
+                    "ok",
+                    f"Taille du modèle ({_fmt_go(size_bytes)}) compatible avec la mémoire du GPU {gpu_name} "
+                    f"({_fmt_go(vram)}) : exécution accélérée par le GPU possible.",
+                )
+            else:
+                add(
+                    "info",
+                    f"Le modèle ({_fmt_go(size_bytes)}) dépasse la mémoire du GPU {gpu_name}{vram_label} : "
+                    "il s'exécutera sur le processeur et la RAM (accélération partielle possible).",
+                )
+        else:
+            add(
+                "info",
+                f"GPU détecté : {gpu_name}{vram_label}. Le moteur GGUF intégré (llama-cpp-python) est compilé "
+                "sans accélération GPU : le modèle s'exécutera sur le processeur et la RAM.",
             )
 
     version = sysinfo.get("llama_cpp_version")

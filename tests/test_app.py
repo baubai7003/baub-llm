@@ -154,7 +154,10 @@ def test_system_info_and_local_compat_check(client, isolated_storage, monkeypatc
 
     info = client.get("/api/system/info")
     assert info.status_code == 200
-    assert {"ram_total_bytes", "disk_free_bytes", "llama_cpp_version", "gguf_ready"} <= info.json().keys()
+    body = info.json()
+    assert {"ram_total_bytes", "disk_free_bytes", "llama_cpp_version", "gguf_ready"} <= body.keys()
+    assert {"gpus", "gpu_offload_supported"} <= body.keys()
+    assert isinstance(body["gpus"], list) and isinstance(body["gpu_offload_supported"], bool)
 
     (isolated_storage / "models_locaux" / "modele.gguf").write_bytes(make_gguf(arch="llama"))
     monkeypatch.setattr(app_module.model_compat, "get_system_info", lambda: _system())
@@ -168,6 +171,17 @@ def test_system_info_and_local_compat_check(client, isolated_storage, monkeypatc
     assert client.post("/api/models/compat", json={}).status_code == 400
     assert client.post("/api/models/compat", json={"local_file": "../secret.gguf"}).status_code == 400
     assert client.post("/api/models/compat", json={"local_file": "absent.gguf"}).status_code == 400
+
+
+def test_config_accepts_gguf_gpu_layers(client):
+    import storage
+
+    assert storage.DEFAULT_CONFIG["gguf_gpu_layers"] == -1
+    r = client.post("/api/config", json={"gguf_gpu_layers": 12})
+    assert r.status_code == 200 and r.json()["config"]["gguf_gpu_layers"] == 12
+    r = client.post("/api/config", json={"gguf_gpu_layers": -1})
+    assert r.status_code == 200 and r.json()["config"]["gguf_gpu_layers"] == -1
+    assert client.post("/api/config", json={"gguf_gpu_layers": 1000}).status_code == 422
 
 
 def test_inspect_endpoint_adds_system_and_quick_compat(client, monkeypatch):

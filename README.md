@@ -8,7 +8,7 @@ Une application simple et modulaire pour utiliser des modèles d'IA **locaux** (
 - `storage.py` — Gestion simple des fichiers JSON (`data/`)
 - `providers.py` — Connexion aux modèles locaux (Ollama) et serveurs distants (OpenAI-compatible) + mode Démo hors-ligne
 - `model_downloader.py` — Recherche et téléchargement de modèles (Hugging Face / GitHub) dans `models_locaux/`
-- `model_compat.py` — Vérification de compatibilité d'un modèle avec ce PC (RAM, disque, en-tête GGUF, moteur `llama-cpp-python`) avant téléchargement
+- `model_compat.py` — Vérification de compatibilité d'un modèle avec ce PC (RAM, GPU, disque, en-tête GGUF, moteur `llama-cpp-python`) avant téléchargement
 - `plugin_manager.py` — Chargement dynamique des plugins depuis `plugins/` (seuls les plugins activés sont exécutés)
 - `agent.py` — Boucle d'agent simple (raisonnement + appel d'outils des plugins)
 - `plugins/` — Dossier des plugins Python (ex: calculatrice, notes/tâches, fichiers locaux, web, documents)
@@ -114,19 +114,20 @@ Prérequis : [Inno Setup](https://jrsoftware.org/isdl.php) 6 ou 7 (`ISCC.exe` da
 
 ## Publier une release GitHub
 
-Pousser un tag de version déclenche `.github/workflows/release.yml` : construction de `BaubLLM.exe` (tests + PyInstaller, moteur GGUF compilé en AVX2 avec repli sur la roue officielle), compilation de l'installateur Inno Setup, puis création de la release GitHub avec le fichier unique `BaubLLM-Setup-<version>.exe` :
+Pousser un tag de version déclenche `.github/workflows/release.yml` : construction de `BaubLLM.exe` (tests + PyInstaller, moteur GGUF `llama-cpp-python` avec backend Vulkan pour les GPU NVIDIA, AMD et Intel — repli automatique sur le processeur — et replis compilation AVX2 / roue CPU), compilation de l'installateur Inno Setup, puis création de la release GitHub avec le fichier unique `BaubLLM-Setup-<version>.exe` :
 
 ```powershell
-git tag v1.10.0
-git push origin v1.10.0
+git tag v1.11.0
+git push origin v1.11.0
 ```
 
 ## Vérifier la compatibilité avant de télécharger un modèle
 
-Dans **Modèles & Serveurs → Télécharger un modèle**, la ligne « Ce PC : … » rappelle la RAM, l'espace disque et la version du moteur GGUF intégré (`llama-cpp-python`).
+Dans **Modèles & Serveurs → Télécharger un modèle**, la ligne « Ce PC : … » rappelle la RAM, la carte graphique (nom et mémoire), l'espace disque, la version du moteur GGUF intégré (`llama-cpp-python`) et son éventuelle accélération GPU.
 
 - **Lister les fichiers** d'un dépôt Hugging Face / GitHub affiche pour chaque fichier un badge de compatibilité selon sa taille (✅ compatible, ⚠️ limite, ❌ trop gros pour la RAM ou le disque).
-- Le bouton **🧪 Tester la compatibilité avec ce PC** (ou **🧪 Vérifier** sur un fichier déjà présent dans `models_locaux/`, ou **🧪** sur un fichier listé) lit l'en-tête du GGUF — localement, ou à distance par requêtes HTTP `Range` sans télécharger le fichier — et vérifie : espace disque, RAM, architecture du modèle (`general.architecture`) et types de quantification par rapport au moteur `llama-cpp-python` installé. Le rapport détaille chaque point (✅ / ⚠️ / ❌).
+- Le bouton **🧪 Tester la compatibilité avec ce PC** (ou **🧪 Vérifier** sur un fichier déjà présent dans `models_locaux/`, ou **🧪** sur un fichier listé) lit l'en-tête du GGUF — localement, ou à distance par requêtes HTTP `Range` sans télécharger le fichier — et vérifie : espace disque, RAM, GPU (le modèle tient-il dans la mémoire de la carte graphique, et le moteur est-il compilé avec accélération GPU), architecture du modèle (`general.architecture`) et types de quantification par rapport au moteur `llama-cpp-python` installé. Le rapport détaille chaque point (✅ / ⚠️ / ❌).
+- **Accélération GPU** : dans **Tâches & Réglages**, « Accélération GPU des modèles GGUF locaux » règle le nombre de couches déchargées sur la carte graphique (`-1` = toutes si le moteur le permet, `0` = processeur uniquement). Elle n'a d'effet que si le moteur `llama-cpp-python` installé est compilé avec un backend GPU (CUDA, Vulkan, Metal…) ; sinon le modèle s'exécute sur le processeur et la RAM, et le rapport de compatibilité l'indique clairement.
 - Si le fichier est hébergé sur un serveur sans lecture partielle (`Range`), seule la taille est vérifiée.
 - Les fichiers incomplets ou auxiliaires sont signalés : un module MTP/draft (ex. `mtp-...gguf`) ne contient que la couche de prédiction supplémentaire et ne peut pas être chargé seul ; un modèle découpé en plusieurs fichiers (`-00001-of-00002.gguf`) est signalé comme nécessitant toutes ses parties.
 
@@ -137,13 +138,21 @@ Un modèle récent (nouvelle architecture ou nouveau type de quantification, ex.
 - Mettre à jour `llama-cpp-python` dans le venv (`pip install -U llama-cpp-python`), puis reconstruire `BaubLLM.exe` si vous l'utilisez ;
 - ou lancer le modèle avec un `llama-server` récent (`winget install llama.cpp`, puis `llama serve -m <fichier.gguf>`) et l'ajouter dans **Modèles & Serveurs** avec le fournisseur « API compatible OpenAI » et l'URL `http://127.0.0.1:8080/v1`.
 
-Sur ce PC (Ryzen 5 7430U), la roue officielle `llama-cpp-python 0.3.38` pour Windows plante au démarrage (`0xc000001d`, instruction illégale). Une roue 0.3.38 compilée localement pour ce processeur est conservée dans `wheels/` ; pour la réinstaller :
+Sur ce PC (Ryzen 5 7430U), la roue officielle `llama-cpp-python 0.3.38` pour Windows compilée pour le processeur uniquement plante au démarrage (`0xc000001d`, instruction illégale). En revanche, la roue officielle **Vulkan** 0.3.38 fonctionne, accélère le GPU et retombe automatiquement sur le processeur si aucun GPU Vulkan n'est disponible. Elle est conservée dans `wheels\vulkan\` ; pour l'installer dans le venv :
 
 ```powershell
-.venv\Scripts\python -m pip install --force-reinstall --no-deps wheels\llama_cpp_python-0.3.38-py3-none-win_amd64.whl
+.venv\Scripts\python -m pip install --force-reinstall --no-deps wheels\vulkan\llama_cpp_python-0.3.38-py3-none-win_amd64.whl
 ```
 
+La roue CPU compilée localement reste dans `wheels\` en secours (réinstallation : `.venv\Scripts\python -m pip install --force-reinstall --no-deps wheels\llama_cpp_python-0.3.38-py3-none-win_amd64.whl`). La roue Vulkan couvre les cartes NVIDIA, AMD et Intel ; c'est elle que l'installateur Windows publié embarque. Après avoir changé de roue, reconstruisez `BaubLLM.exe` (`.\build_exe.ps1`).
+
 En cas d'échec de chargement d'un modèle GGUF, le message d'erreur affiché dans le chat inclut automatiquement le diagnostic du fichier (en-tête GGUF lu localement : architecture, nombre de couches, quantification, fichier incomplet ou module MTP, compatibilité avec le moteur installé, RAM et disque).
+
+## Nouveautés de la version 1.11
+
+- **Prise en compte du GPU (carte graphique)** : Baub LLM détecte la carte graphique du PC (nom, mémoire, pilote) et l'affiche dans la ligne « Ce PC » de **Modèles & Serveurs**. Le test de compatibilité et le diagnostic des fichiers GGUF signalent si le modèle tient dans la mémoire du GPU et si le moteur `llama-cpp-python` installé est compilé avec accélération GPU ; sinon, la mention indique explicitement que le modèle s'exécutera sur le processeur et la RAM.
+- **Accélération GPU des modèles GGUF locaux** : nouveau réglage **Accélération GPU des modèles GGUF locaux** dans **Tâches & Réglages** (nombre de couches déchargées sur la carte graphique : `-1` = toutes si le moteur le permet, `0` = processeur uniquement ; `-1` par défaut). Le moteur n'utilise le GPU que si la roue `llama-cpp-python` installée le permet (CUDA, Vulkan, Metal…) ; le réglage est alors appliqué au prochain chargement du modèle.
+- **Moteur GGUF Vulkan dans l'installateur** : l'installateur Windows publié embarque `llama-cpp-python` avec le backend Vulkan, qui accélère les cartes NVIDIA, AMD et Intel sur n'importe quel PC équipé, avec repli automatique sur le processeur si aucune carte compatible (ou aucun pilote Vulkan) n'est présente. La ligne « Ce PC » et le test de compatibilité reflètent la situation réelle de chaque machine.
 
 ## Nouveautés de la version 1.10
 

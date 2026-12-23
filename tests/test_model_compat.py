@@ -226,6 +226,58 @@ def test_assess_non_gguf_only_checks_resources():
     result = model_compat.assess_compatibility(filename="model.safetensors", size_bytes=2 * GIB, system=_system())
     assert result["level"] == "ok"
     assert "llama-cpp-python" not in _texts(result)
+    assert "GPU" not in _texts(result)
+
+
+def test_assess_reports_gpu_fit_when_engine_supports_offload():
+    system = _system(
+        gpus=[{"name": "GPU Test", "vram_bytes": 8 * GIB, "driver": ""}],
+        gpu_offload_supported=True,
+    )
+    result = model_compat.assess_compatibility(filename="petit.gguf", size_bytes=4 * GIB, system=system)
+    assert result["level"] == "ok"
+    assert "compatible avec la mémoire du GPU GPU Test" in _texts(result)
+
+
+def test_assess_reports_partial_gpu_when_model_exceeds_vram():
+    system = _system(
+        gpus=[{"name": "GPU Test", "vram_bytes": 4 * GIB, "driver": ""}],
+        gpu_offload_supported=True,
+    )
+    result = model_compat.assess_compatibility(filename="moyen.gguf", size_bytes=8 * GIB, system=system)
+    assert result["level"] == "ok"
+    assert "dépasse la mémoire du GPU GPU Test" in _texts(result)
+    assert _levels(result) == {"ok", "info"}
+
+
+def test_assess_reports_gpu_with_cpu_only_engine():
+    system = _system(
+        gpus=[{"name": "GPU Test", "vram_bytes": 4 * GIB, "driver": ""}],
+        gpu_offload_supported=False,
+    )
+    result = model_compat.assess_compatibility(filename="petit.gguf", size_bytes=2 * GIB, system=system)
+    assert result["level"] == "ok"
+    assert "GPU Test" in _texts(result) and "sans accélération GPU" in _texts(result)
+
+
+def test_detect_gpus_caches_probe_and_returns_copies(monkeypatch):
+    calls = []
+    monkeypatch.setattr(model_compat, "_GPU_CACHE", None)
+    monkeypatch.setattr(
+        model_compat,
+        "_probe_gpus",
+        lambda: calls.append(1) or [{"name": "GPU Test", "vram_bytes": 4 * GIB, "driver": ""}],
+    )
+    first = model_compat.detect_gpus()
+    second = model_compat.detect_gpus()
+    assert first == second and len(calls) == 1
+    first[0]["name"] = "modifié"
+    assert model_compat.detect_gpus()[0]["name"] == "GPU Test"
+
+
+def test_llama_gpu_support_is_false_when_engine_missing(monkeypatch):
+    monkeypatch.setattr(model_compat.importlib.util, "find_spec", lambda name: None)
+    assert model_compat.llama_gpu_support() is False
 
 
 def test_incomplete_mtp_only_file_is_flagged(tmp_path):

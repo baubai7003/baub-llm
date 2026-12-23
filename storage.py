@@ -93,6 +93,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "tool_permissions": {},
     "last_run_version": "",
     "gguf_context_size": 4096,
+    "gguf_gpu_layers": -1,
     "memory_enabled": True,
     "auto_summary_enabled": True,
     "check_updates": True,

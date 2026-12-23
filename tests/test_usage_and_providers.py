@@ -214,11 +214,14 @@ def test_ollama_context_failure_is_cached_briefly(fake_http, monkeypatch):
 
 class _FakeLlama:
     instances = 0
+    last_n_gpu_layers = None
 
-    def __init__(self, model_path, n_ctx, verbose=False):
+    def __init__(self, model_path, n_ctx, verbose=False, n_gpu_layers=0):
         self.model_path = model_path
         self.n_ctx = n_ctx
+        self.n_gpu_layers = n_gpu_layers
         type(self).instances += 1
+        type(self).last_n_gpu_layers = n_gpu_layers
 
     def create_chat_completion(self, messages, temperature=0.7, stream=False, **kwargs):
         if not stream:
@@ -246,7 +249,7 @@ class _SilentLlama(_FakeLlama):
 
 
 class _BrokenLlama(_FakeLlama):
-    def __init__(self, model_path, n_ctx, verbose=False):
+    def __init__(self, model_path, n_ctx, verbose=False, **kwargs):
         raise ValueError(f"Failed to load model from file: {model_path}")
 
 
@@ -309,6 +312,32 @@ def test_gguf_model_is_loaded_once_and_shared(isolated_storage, tmp_path, monkey
     _collect(providers.stream_chat_with_model(cfg, [{"role": "user", "content": "a"}], 0.3))
     _collect(providers.stream_chat_with_model(cfg, [{"role": "user", "content": "b"}], 0.3))
     assert _FakeLlama.instances == 1
+
+
+def test_gguf_gpu_layers_follow_config_and_engine_support(isolated_storage, tmp_path, monkeypatch):
+    import storage
+
+    cfg = _fake_gguf(tmp_path, monkeypatch)
+    monkeypatch.setattr(providers.model_compat, "llama_gpu_support", lambda: False)
+    assert providers._gguf_gpu_layers() == 0
+    assert asyncio.run(providers.chat_with_model(cfg, [{"role": "user", "content": "salut"}])) == "Bonjour !"
+    assert _FakeLlama.last_n_gpu_layers == 0
+
+    monkeypatch.setattr(providers.model_compat, "llama_gpu_support", lambda: True)
+    assert providers._gguf_gpu_layers() == -1
+    c = storage.get_config()
+    c["gguf_gpu_layers"] = 12
+    storage.save_config(c)
+    assert providers._gguf_gpu_layers() == 12
+    _FakeLlama.instances = 0
+    _collect(providers.stream_chat_with_model(cfg, [{"role": "user", "content": "b"}], 0.3))
+    assert _FakeLlama.last_n_gpu_layers == 12 and _FakeLlama.instances == 1
+    c["gguf_gpu_layers"] = 0
+    storage.save_config(c)
+    assert providers._gguf_gpu_layers() == 0
+    c["gguf_gpu_layers"] = 9999
+    storage.save_config(c)
+    assert providers._gguf_gpu_layers() == 512
 
 
 def test_gguf_stream_maps_context_window_error(isolated_storage, tmp_path, monkeypatch):

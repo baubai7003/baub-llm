@@ -23,14 +23,20 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
 
-      - name: Installer le moteur GGUF (compilation portable AVX2, repli roue officielle)
+      - name: Installer le moteur GGUF (roue Vulkan multi-GPU, replis compilation AVX2 / roue CPU)
         shell: pwsh
         run: |
-          $env:CMAKE_ARGS = "-DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_AVX512=OFF"
-          python -m pip install --quiet cmake ninja "scikit-build-core[pyproject]"
-          python -m pip install --no-build-isolation --no-binary llama-cpp-python "llama-cpp-python==0.3.38"
+          # Roue officielle Vulkan : accelere les GPU NVIDIA, AMD et Intel sous Windows,
+          # avec repli automatique sur le processeur si aucun GPU Vulkan n'est disponible.
+          python -m pip install --only-binary llama-cpp-python "llama-cpp-python @ https://github.com/abetlen/llama-cpp-python/releases/download/v0.3.38-vulkan/llama_cpp_python-0.3.38-py3-none-win_amd64.whl"
           if ($LASTEXITCODE -ne 0) {
-            Write-Warning "Compilation source échouée : repli sur la roue officielle."
+            Write-Warning "Roue Vulkan indisponible : compilation source portable AVX2."
+            $env:CMAKE_ARGS = "-DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_AVX512=OFF"
+            python -m pip install --quiet cmake ninja "scikit-build-core[pyproject]"
+            python -m pip install --no-build-isolation --no-binary llama-cpp-python "llama-cpp-python==0.3.38"
+          }
+          if ($LASTEXITCODE -ne 0) {
+            Write-Warning "Compilation source échouée : repli sur la roue officielle CPU."
             python -m pip install --only-binary llama-cpp-python "llama-cpp-python==0.3.38" --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
           }
           if ($LASTEXITCODE -ne 0) {

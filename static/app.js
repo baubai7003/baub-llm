@@ -1736,8 +1736,15 @@ function renderSystemInfo() {
   }
   if (s.disk_free_bytes) parts.push(`${formatBytes(s.disk_free_bytes)} libres sur le disque`);
   if (s.cpu_count) parts.push(`${s.cpu_count} cœurs CPU`);
+  (s.gpus || []).forEach((gpu) => {
+    if (!gpu || !gpu.name) return;
+    const mem = gpu.vram_bytes ? ` (${formatBytes(gpu.vram_bytes)} de mémoire GPU)` : "";
+    parts.push(`GPU : ${gpu.name}${mem}`);
+  });
   if (s.gguf_ready) {
-    parts.push(`Moteur GGUF intégré : llama-cpp-python ${s.llama_cpp_version || ""}`.trim());
+    const version = s.llama_cpp_version ? ` ${s.llama_cpp_version}` : "";
+    const accel = s.gpu_offload_supported ? " (accélération GPU disponible)" : " (sans accélération GPU)";
+    parts.push(`Moteur GGUF intégré : llama-cpp-python${version}${accel}`);
   } else {
     parts.push("Moteur GGUF intégré : non installé (Ollama / LM Studio / llama-server possibles)");
   }
@@ -2566,6 +2573,8 @@ function renderSettingsView() {
   document.getElementById("s-auto-summary").checked = state.config.auto_summary_enabled !== false;
   document.getElementById("s-check-updates").checked = state.config.check_updates !== false;
   document.getElementById("s-gguf-ctx").value = state.config.gguf_context_size || 4096;
+  document.getElementById("s-gguf-gpu-layers").value =
+    state.config.gguf_gpu_layers !== undefined ? state.config.gguf_gpu_layers : -1;
   syncAppearanceControls();
 
   const list = document.getElementById("tasks-manage-list");
@@ -3605,6 +3614,7 @@ document.getElementById("settings-form").addEventListener("submit", async (e) =>
   const msgBox = document.getElementById("settings-msg");
   try {
     const tempVal = Number(document.getElementById("s-temperature").value);
+    const gpuLayersVal = Number(document.getElementById("s-gguf-gpu-layers").value);
     const res = await api("/api/config", {
       method: "POST",
       body: JSON.stringify({
@@ -3616,6 +3626,7 @@ document.getElementById("settings-form").addEventListener("submit", async (e) =>
         auto_summary_enabled: document.getElementById("s-auto-summary").checked,
         check_updates: document.getElementById("s-check-updates").checked,
         gguf_context_size: Number(document.getElementById("s-gguf-ctx").value) || 4096,
+        gguf_gpu_layers: Number.isFinite(gpuLayersVal) ? gpuLayersVal : -1,
       }),
     });
     state.config = res.config;

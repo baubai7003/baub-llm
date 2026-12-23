@@ -113,7 +113,7 @@ async def lifespan(_app: FastAPI):
     await close_http_client()
 
 
-app = FastAPI(title="Baub LLM", version="1.10.0", lifespan=lifespan)
+app = FastAPI(title="Baub LLM", version="1.11.0", lifespan=lifespan)
 
 
 def _hostname(value: str) -> str:
@@ -730,6 +730,7 @@ class ConfigPayload(BaseModel):
     memory_enabled: bool | None = None
     auto_summary_enabled: bool | None = None
     gguf_context_size: int | None = Field(default=None, ge=512, le=131072)
+    gguf_gpu_layers: int | None = Field(default=None, ge=-1, le=512)
     enabled_plugins: list[str] | None = None
     check_updates: bool | None = None
 
@@ -1958,6 +1959,8 @@ def api_update_config(payload: ConfigPayload) -> dict[str, Any]:
         cfg["check_updates"] = payload.check_updates
     if payload.gguf_context_size is not None:
         cfg["gguf_context_size"] = payload.gguf_context_size
+    if payload.gguf_gpu_layers is not None:
+        cfg["gguf_gpu_layers"] = payload.gguf_gpu_layers
     if payload.confirm_dangerous_tools is not None:
         cfg["confirm_dangerous_tools"] = payload.confirm_dangerous_tools
     if payload.plugin_permissions is not None:

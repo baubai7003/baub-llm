@@ -34,6 +34,7 @@ class _StreamOptionsRejected(ProviderError):
 
 
 DEFAULT_GGUF_CONTEXT = 4096
+DEFAULT_GGUF_GPU_LAYERS = -1
 
 
 _HTTP_CLIENT: httpx.AsyncClient | None = None
@@ -400,9 +401,9 @@ def _require_gguf(model_cfg: dict[str, Any]) -> tuple[Path, int]:
     return gguf_path, _gguf_n_ctx()
 
 
-def _get_gguf_model(gguf_path: Path, n_ctx: int) -> tuple[Any, threading.Lock]:
+def _get_gguf_model(gguf_path: Path, n_ctx: int, n_gpu_layers: int = 0) -> tuple[Any, threading.Lock]:
     """Loaded model + lock: llama_cpp is not thread-safe and one model stays in memory."""
-    key = f"{gguf_path.resolve()}|{n_ctx}"
+    key = f"{gguf_path.resolve()}|{n_ctx}|gpu{n_gpu_layers}"
     with _GGUF_LOAD_LOCK:
         entry = _GGUF_CACHE.get(key)
         if entry is None:
@@ -411,7 +412,10 @@ def _get_gguf_model(gguf_path: Path, n_ctx: int) -> tuple[Any, threading.Lock]:
             _GGUF_CACHE.clear()  # un seul modèle en mémoire à la fois
             with _GGUF_STATE_LOCK:
                 _GGUF_LOADED_PATHS.clear()
-            entry = (Llama(model_path=str(gguf_path.resolve()), n_ctx=n_ctx, verbose=False), threading.Lock())
+            entry = (
+                Llama(model_path=str(gguf_path.resolve()), n_ctx=n_ctx, n_gpu_layers=n_gpu_layers, verbose=False),
+                threading.Lock(),
+            )
             _GGUF_CACHE[key] = entry
             with _GGUF_STATE_LOCK:
                 _GGUF_LOADED_PATHS.add(str(gguf_path.resolve()))
@@ -473,9 +477,10 @@ async def _local_gguf_chat(
     temperature: float,
 ) -> str:
     gguf_path, n_ctx = _require_gguf(model_cfg)
+    n_gpu_layers = _gguf_gpu_layers()
 
     def _run_gguf() -> str:
-        llm, lock = _get_gguf_model(gguf_path, n_ctx)
+        llm, lock = _get_gguf_model(gguf_path, n_ctx, n_gpu_layers)
         started = time.monotonic()
         with lock:
             out = llm.create_chat_completion(messages=messages, temperature=temperature)
@@ -496,6 +501,7 @@ async def _local_gguf_stream(
 ) -> AsyncIterator[str]:
     """Stream tokens from a local GGUF model (llama_cpp is blocking: a thread feeds an asyncio queue)."""
     gguf_path, n_ctx = _require_gguf(model_cfg)
+    n_gpu_layers = _gguf_gpu_layers()
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
     stop = threading.Event()
@@ -507,7 +513,7 @@ async def _local_gguf_stream(
 
     def _produce() -> None:
         try:
-            llm, lock = _get_gguf_model(gguf_path, n_ctx)
+            llm, lock = _get_gguf_model(gguf_path, n_ctx, n_gpu_layers)
             with lock:
                 stream = llm.create_chat_completion(messages=messages, temperature=temperature, stream=True)
                 for chunk in stream:
@@ -546,6 +552,17 @@ def _gguf_n_ctx() -> int:
     except (TypeError, ValueError):
         value = DEFAULT_GGUF_CONTEXT
     return max(512, min(value, 131072))
+
+
+def _gguf_gpu_layers() -> int:
+    """GPU layers from config: 0 when disabled or when the engine has no GPU offload, negative = all layers."""
+    try:
+        value = int(storage.get_config().get("gguf_gpu_layers", DEFAULT_GGUF_GPU_LAYERS))
+    except (TypeError, ValueError):
+        value = DEFAULT_GGUF_GPU_LAYERS
+    if value == 0 or not model_compat.llama_gpu_support():
+        return 0
+    return max(-1, min(value, 512))
 
 
 def get_context_limit(model_cfg: dict[str, Any]) -> int | None:
